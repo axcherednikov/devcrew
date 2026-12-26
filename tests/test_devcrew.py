@@ -462,15 +462,20 @@ class DevCrewCLITest(unittest.TestCase):
             "--name",
             "timeout",
             "--timeout",
-            "0.05",
+            # The wall clock includes interpreter startup on busy CI workers.
+            "1",
             "--",
             sys.executable,
+            "-S",
             "-c",
-            "import time; print('timeout-marker', flush=True); time.sleep(1)",
+            "import time; print('timeout-marker', flush=True); time.sleep(10)",
         )
         self.assertNotEqual(timeout.returncode, 0)
         timeout_record = pathlib.Path(timeout.stdout.strip().splitlines()[0])
         timeout_payload = json.loads(timeout_record.read_text())
+        self.assertEqual(
+            (timeout_payload["status"], timeout_payload["timeout_kind"]), ("timeout", "wall")
+        )
         timeout_log = project / ".codex/checks" / timeout_payload["log"]
         self.assertEqual(timeout_log.read_text().count("timeout-marker"), 1)
         missing = self.run_cli(
