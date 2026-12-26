@@ -9,6 +9,8 @@ import tomllib
 import unittest
 from unittest import mock
 
+from devcrew_test_helpers import fixture_cli
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import devcrew_capacity
@@ -144,9 +146,9 @@ class AgentContext(unittest.TestCase):
     def runtime(self, **changes):
         return {
             "models": [
-                {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]},
+                {"id": "work-model", "capabilities": ["standard"], "efforts": ["low", "medium"]},
                 {
-                    "id": "strong-test",
+                    "id": "review-model",
                     "capabilities": ["strong"],
                     "efforts": ["low", "medium", "high"],
                 },
@@ -156,6 +158,7 @@ class AgentContext(unittest.TestCase):
                 for role in ("executor-agent", "reviewer-agent", "decision-agent")
             },
             "generic_available": True,
+            "dispatch_protocol": 1,
             "explicit_model_effort": True,
         } | changes
 
@@ -531,7 +534,7 @@ class AgentContext(unittest.TestCase):
         contract.update({"REVIEW_CONTRACT": review_target, "VERIFICATION_EVIDENCE": evidence})
         prepared = context.prepare_handoff(agent, contract, {}, "reviewer-2")
         self.assertEqual(prepared["route"]["ROLE"], "reviewer")
-        self.assertEqual(prepared["spawn"]["model"], "strong-test")
+        self.assertEqual(prepared["spawn"]["model"], "review-model")
         self.assertEqual(prepared["dispatch"]["SPAWN_MODE"], "typed")
         self.assertIn("issued_route", prepared)
         self.assertEqual(prepared["spawn"]["fork_turns"], "none")
@@ -578,7 +581,7 @@ class AgentContext(unittest.TestCase):
         reviewer = self.build_reviewer(risk="high", runtime=self.runtime())
         self.assertEqual(
             (reviewer["spawn"]["model"], reviewer["spawn"]["reasoning_effort"]),
-            ("strong-test", "high"),
+            ("review-model", "high"),
         )
         executor_route = cost.route(
             "executor", risk="high", implementation_complexity="COMPLEX", runtime=self.runtime()
@@ -592,14 +595,14 @@ class AgentContext(unittest.TestCase):
         )
         self.assertEqual(
             (handoff["spawn"]["model"], handoff["spawn"]["reasoning_effort"]),
-            ("bounded-test", "medium"),
+            ("review-model", "high"),
         )
         self.assertFalse(handoff["route"]["ROUTE_APPLIED"])
         self.assertEqual(handoff["route"]["ROLE"], "executor")
         route = cost.route("reviewer", runtime=self.runtime())
         self.assertFalse(cost.confirm_route(route)["ROUTE_APPLIED"])
         self.assertEqual(
-            cost.confirm_route(route, {"model": "bounded-test", "reasoning_effort": "low"})[
+            cost.confirm_route(route, {"model": "work-model", "reasoning_effort": "low"})[
                 "CONFIRMATION_STATUS"
             ],
             "MISMATCH",
@@ -611,12 +614,12 @@ class AgentContext(unittest.TestCase):
             "MISMATCH",
         )
         self.assertTrue(
-            cost.confirm_route(route, {"model": "strong-test", "reasoning_effort": "medium"})[
+            cost.confirm_route(route, {"model": "review-model", "reasoning_effort": "high"})[
                 "ROUTE_APPLIED"
             ]
         )
 
-    def test_initial_executor_dispatch_is_bounded_medium_and_stale_strong_route_is_rejected(self):
+    def test_initial_executor_dispatch_is_strong_high_and_stale_route_is_rejected(self):
         runtime = self.runtime()
         selected = cost.route(
             "executor", risk="high", implementation_complexity="COMPLEX", runtime=runtime
@@ -629,11 +632,12 @@ class AgentContext(unittest.TestCase):
         )
         self.assertEqual(
             (prepared["spawn"]["model"], prepared["spawn"]["reasoning_effort"]),
-            ("bounded-test", "medium"),
+            ("review-model", "high"),
         )
-        self.assertEqual(prepared["route"]["SELECTION_REASON"], "normal_implementation")
+        self.assertEqual(prepared["route"]["SELECTION_REASON"], "complex_implementation")
         for rule in (
             "LOOP_GUARD:",
+            "Targeted Testing & Resource Policy",
             "STATUS: LOOP_DETECTED",
             "coordinator, which resolves",
             "ask the user only",
@@ -642,12 +646,12 @@ class AgentContext(unittest.TestCase):
         ):
             self.assertIn(rule, prepared["spawn"]["message"])
 
-        old_strong_route = selected | {
+        stale_route = selected | {
             "MODEL_CLASS": "strong",
-            "RESOLVED_MODEL": "strong-test",
+            "RESOLVED_MODEL": "review-model",
             "REASONING_EFFORT": "high",
             "SELECTION_REASON": "concurrency_implementation",
-            "model": "strong-test",
+            "model": "review-model",
             "effort": "high",
             "reason": "concurrency_implementation",
         }
@@ -655,7 +659,7 @@ class AgentContext(unittest.TestCase):
             self.build_routed(
                 "executor_task",
                 "Implement the approved slice",
-                old_strong_route,
+                stale_route,
                 runtime,
                 role_contract=exact,
             )
@@ -1193,7 +1197,7 @@ class AgentContext(unittest.TestCase):
         fixture, review_contract, evidence = self.reviewer_fixture()
         runtime = self.runtime()
         selection = cost.route("reviewer", task_class="IMPLEMENTATION", runtime=runtime)
-        stale_selection = {**selection, "RESOLVED_MODEL": "bounded-test"}
+        stale_selection = {**selection, "RESOLVED_MODEL": "work-model"}
         identity = {
             key: review_contract[key] for key in ("TASK_ID", "PHASE_ID", "BASE_SHA", "TARGET_SHA")
         }
@@ -1417,7 +1421,7 @@ class AgentContext(unittest.TestCase):
         selected = cost.route("reviewer", risk="high", runtime=runtime)
         spawn = self.build_reviewer(runtime=runtime, selection=selected)
         self.assertEqual(
-            (spawn["spawn"]["model"], spawn["spawn"]["reasoning_effort"]), ("strong-test", "high")
+            (spawn["spawn"]["model"], spawn["spawn"]["reasoning_effort"]), ("review-model", "high")
         )
         self.assertIn('"ROLE": "reviewer"', spawn["spawn"]["message"])
 
@@ -1427,7 +1431,7 @@ class AgentContext(unittest.TestCase):
                 "executor-agent": {
                     "available": True,
                     "supports_overrides": False,
-                    "model": "strong-test",
+                    "model": "review-model",
                     "reasoning_effort": "high",
                 }
             }
@@ -1441,7 +1445,7 @@ class AgentContext(unittest.TestCase):
         )
         spawn = handoff["spawn"]
         self.assertEqual(spawn["agent_type"], "default")
-        self.assertEqual((spawn["model"], spawn["reasoning_effort"]), ("bounded-test", "medium"))
+        self.assertEqual((spawn["model"], spawn["reasoning_effort"]), ("work-model", "medium"))
         self.assertIn(exact, spawn["message"])
         self.assertEqual(handoff["dispatch"]["ROLE_FALLBACK"], "generic")
         with self.assertRaisesRegex(ValueError, "role contract"):
@@ -1468,7 +1472,7 @@ class AgentContext(unittest.TestCase):
         )
         self.assertIn(str(worktree), prepared["spawn"]["message"])
         self.assertIn('"TASK_WORKTREE_ROOT":', prepared["spawn"]["message"])
-        self.assertEqual(prepared["spawn"]["model"], "bounded-test")
+        self.assertEqual(prepared["spawn"]["model"], "work-model")
         self.assertEqual(prepared["spawn"]["reasoning_effort"], "medium")
 
     def test_task_executor_payload_rejects_unregistered_paths_and_wrong_repository(self):
@@ -1901,11 +1905,10 @@ class AgentContext(unittest.TestCase):
             capture_output=True,
             text=True,
         ).stdout.strip()
-        check_cli = pathlib.Path(__file__).resolve().parents[1] / "scripts/devcrew.py"
         check = subprocess.run(
             [
                 sys.executable,
-                str(check_cli),
+                *fixture_cli(),
                 "run-check",
                 "--project",
                 str(project),
@@ -2109,6 +2112,7 @@ class AgentContext(unittest.TestCase):
         project, _worktree, _base, contract = self.task_checkout("T_INIT")
         path = devcrew_phase.manifest_path(project, "T_INIT")
         planner = json.loads(path.read_text())
+        phase_review.cover_phase(planner["phases"][0])
         path.unlink()
         planner_path = project / "planner.json"
         forged = json.loads(json.dumps(planner))
@@ -2269,7 +2273,7 @@ class AgentContext(unittest.TestCase):
         )
         self.assertEqual(spawn["spawn"]["agent_type"], "default")
         self.assertEqual(
-            (spawn["spawn"]["model"], spawn["spawn"]["reasoning_effort"]), ("strong-test", "medium")
+            (spawn["spawn"]["model"], spawn["spawn"]["reasoning_effort"]), ("review-model", "high")
         )
         self.assertIn("Exact read-only reviewer contract", spawn["spawn"]["message"])
         self.assertIn("route", spawn)
@@ -2285,13 +2289,13 @@ class AgentContext(unittest.TestCase):
                 runtime=self.runtime(), selection=cost.route("executor", runtime=self.runtime())
             )
 
-    def test_pinned_bounded_reviewer_selects_generic_before_spawn(self):
+    def test_pinned_standard_reviewer_selects_generic_before_spawn(self):
         runtime = self.runtime(
             roles={
                 "reviewer-agent": {
                     "available": True,
                     "supports_overrides": False,
-                    "model": "bounded-test",
+                    "model": "work-model",
                     "reasoning_effort": "low",
                 }
             }
@@ -2322,7 +2326,7 @@ class AgentContext(unittest.TestCase):
         network.assert_not_called()
         self.assertEqual(spawn["spawn"]["agent_type"], "default")
         self.assertEqual(
-            (spawn["spawn"]["model"], spawn["spawn"]["reasoning_effort"]), ("strong-test", "medium")
+            (spawn["spawn"]["model"], spawn["spawn"]["reasoning_effort"]), ("review-model", "high")
         )
         self.assertTrue(spawn["spawn"]["message"].startswith(exact + "\n"))
         dispatch = json.loads(spawn["spawn"]["message"].split("\nDISPATCH_SELECTION: ", 1)[1])
@@ -2333,20 +2337,21 @@ class AgentContext(unittest.TestCase):
     def test_stale_model_and_effort_are_rejected_before_payload(self):
         selected = cost.route("reviewer", runtime=self.runtime())
         for changes in (
-            {"RESOLVED_MODEL": "bounded-test"},
-            {"RESOLVED_MODEL": "older-strong"},
-            {"RESOLVED_MODEL": "deep-test"},
+            {"RESOLVED_MODEL": "work-model"},
+            {"RESOLVED_MODEL": "older-model"},
+            {"RESOLVED_MODEL": "design-model"},
             {"REASONING_EFFORT": "low"},
+            {"REASONING_EFFORT": "medium"},
         ):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "route"):
                 self.build_reviewer(runtime=self.runtime(), selection=selected | changes)
         handoff = context.prepare_handoff(
-            self.agent(model="strong-test", reasoning_effort="high"),
+            self.agent(model="review-model", reasoning_effort="high"),
             self.replacement_contract("finish"),
             {},
             "executor-2",
         )
-        self.assertEqual(handoff["spawn"]["model"], "bounded-test")
+        self.assertEqual(handoff["spawn"]["model"], "work-model")
         self.assertEqual(handoff["spawn"]["reasoning_effort"], "medium")
 
     def test_pinned_alternate_reviewer_cannot_downgrade_generic_dispatch(self):
@@ -2362,7 +2367,7 @@ class AgentContext(unittest.TestCase):
         )
         prepared = self.build_reviewer(runtime=runtime, role_contract="Review read-only.")
         self.assertEqual(prepared["spawn"]["agent_type"], "default")
-        self.assertEqual(prepared["spawn"]["model"], "strong-test")
+        self.assertEqual(prepared["spawn"]["model"], "review-model")
         self.assertEqual(prepared["dispatch"]["SPAWN_REASON"], "pinned_model_mismatch")
         with self.assertRaisesRegex(ValueError, "AGENT_RUNTIME_REQUIRED"):
             self.build_reviewer(
@@ -2375,8 +2380,8 @@ class AgentContext(unittest.TestCase):
                 "reviewer-agent": {
                     "available": True,
                     "supports_overrides": False,
-                    "model": "strong-test",
-                    "reasoning_effort": "medium",
+                    "model": "review-model",
+                    "reasoning_effort": "high",
                 }
             },
             generic_available=False,
@@ -2388,47 +2393,47 @@ class AgentContext(unittest.TestCase):
     def test_pre_spawn_mode_is_selected_from_role_specific_evidence(self):
         runtime = self.runtime()
         runtime["models"].append(
-            {"id": "deep-test", "capabilities": ["deep", "strong"], "efforts": ["high"]}
+            {"id": "design-model", "capabilities": ["deep", "strong"], "efforts": ["high"]}
         )
         cases = [
             (
                 "planner",
                 {"decision_complexity": "ROUTINE"},
                 "decision-agent",
-                {"available": True, "model": "deep-test", "reasoning_effort": "high"},
+                {"available": True, "model": "design-model", "reasoning_effort": "high"},
                 "generic",
                 "pinned_model_mismatch",
-                "strong-test",
+                "review-model",
                 "low",
             ),
             (
                 "planner",
                 {"decision_complexity": "DEEP"},
                 "decision-agent",
-                {"available": True, "model": "deep-test", "reasoning_effort": "high"},
+                {"available": True, "model": "design-model", "reasoning_effort": "high"},
                 "typed",
                 "typed_model_effort_match",
-                "deep-test",
+                "design-model",
                 "high",
             ),
             (
                 "executor",
                 {},
                 "executor-agent",
-                {"available": True, "model": "strong-test", "reasoning_effort": "high"},
+                {"available": True, "model": "review-model", "reasoning_effort": "high"},
                 "generic",
                 "pinned_model_mismatch",
-                "bounded-test",
+                "work-model",
                 "medium",
             ),
             (
                 "executor",
                 {},
                 "executor-agent",
-                {"available": True, "model": "bounded-test", "reasoning_effort": "medium"},
+                {"available": True, "model": "work-model", "reasoning_effort": "medium"},
                 "typed",
                 "typed_model_effort_match",
-                "bounded-test",
+                "work-model",
                 "medium",
             ),
             (
@@ -2438,22 +2443,22 @@ class AgentContext(unittest.TestCase):
                 {
                     "available": True,
                     "supports_overrides": True,
-                    "model": "deep-test",
+                    "model": "design-model",
                     "reasoning_effort": "high",
                 },
                 "typed",
                 "typed_supported_override",
-                "strong-test",
+                "review-model",
                 "low",
             ),
             (
                 "planner",
                 {"decision_complexity": "ROUTINE"},
                 "decision-agent",
-                {"available": True, "model": "strong-test", "reasoning_effort": "high"},
+                {"available": True, "model": "review-model", "reasoning_effort": "high"},
                 "generic",
                 "pinned_effort_mismatch",
-                "strong-test",
+                "review-model",
                 "low",
             ),
             (
@@ -2463,7 +2468,7 @@ class AgentContext(unittest.TestCase):
                 {},
                 "generic",
                 "unavailable_role",
-                "strong-test",
+                "review-model",
                 "low",
             ),
             (
@@ -2473,7 +2478,7 @@ class AgentContext(unittest.TestCase):
                 {"available": True},
                 "generic",
                 "unconfirmed_role_override",
-                "strong-test",
+                "review-model",
                 "low",
             ),
         ]
@@ -2497,18 +2502,104 @@ class AgentContext(unittest.TestCase):
                 self.assertTrue(prepared["spawn"]["message"].startswith(exact + "\n"))
                 self.assertFalse(prepared["dispatch"]["ROUTE_APPLIED"])
 
+    def test_specialist_spawn_is_advisory_with_explicit_controls(self):
+        runtime = self.runtime(roles={"scout": {"available": True, "supports_overrides": True}})
+        runtime["models"].append(
+            {"id": "gpt-6-luna", "capabilities": ["economy"], "efforts": ["low"]}
+        )
+        for name, complexity, model, effort, agent_type in (
+            ("scout", "ROUTINE", "gpt-6-luna", "low", "scout"),
+            ("api-analyst", "NORMAL", "work-model", "medium", "default"),
+            ("architect-agent", "HARD", "review-model", "high", "default"),
+        ):
+            packet = context.specialist_spawn(
+                "inspect_task", "Find evidence", name, runtime, decision_complexity=complexity
+            )
+            spawn = packet["spawn"]
+            self.assertEqual(
+                (
+                    spawn["model"],
+                    spawn["reasoning_effort"],
+                    spawn["agent_type"],
+                    spawn["fork_turns"],
+                ),
+                (model, effort, agent_type, "none"),
+            )
+            self.assertTrue(packet["dispatch"]["ADVISORY_ONLY"])
+            self.assertNotIn("issued_route", packet)
+            path = (
+                pathlib.Path(__file__).resolve().parents[1]
+                / "skills/devcrew-setup/assets/agents"
+                / f"{name}.toml"
+            )
+            self.assertIn(
+                tomllib.loads(path.read_text())["developer_instructions"], spawn["message"]
+            )
+        for role in (
+            "decision-agent",
+            "executor-agent",
+            "reviewer-agent",
+            "../scout",
+            "gitlab-commenter",
+        ):
+            with self.assertRaises(ValueError):
+                context.specialist_spawn("invalid", "No contract", role, runtime)
+        for changes in (
+            {"generic_available": False},
+            {"explicit_model_effort": False},
+            {"preferred_models": {"research": "gpt-6-luna"}},
+        ):
+            with self.assertRaisesRegex(ValueError, "AGENT_RUNTIME_REQUIRED"):
+                context.specialist_spawn(
+                    "inspect_task", "Find evidence", "api-analyst", runtime | changes
+                )
+
+    def test_unpinned_role_receives_selected_model_and_full_contract(self):
+        runtime = self.runtime(
+            roles={"executor-agent": {"available": True}},
+            preferred_models={"executor": "next-model"},
+        )
+        runtime["models"].append(
+            {"id": "next-model", "capabilities": ["standard"], "efforts": ["medium"]}
+        )
+        selected = cost.route("executor", runtime=runtime)
+        prepared = self.build_routed(
+            "selected_agent", "Implement", selected, runtime, role_contract="Ordinary task"
+        )
+        self.assertEqual(prepared["dispatch"]["SPAWN_REASON"], "unconfirmed_role_override")
+        self.assertEqual(prepared["spawn"]["model"], "next-model")
+        self.assertEqual(prepared["spawn"]["fork_turns"], "none")
+        path = (
+            pathlib.Path(__file__).resolve().parents[1]
+            / "skills/devcrew-setup/assets/agents/executor-agent.toml"
+        )
+        self.assertIn(
+            tomllib.loads(path.read_text())["developer_instructions"], prepared["spawn"]["message"]
+        )
+        runtime["preferred_models"]["executor"] = "work-model"
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.build_routed(
+                "selected_agent", "Implement", selected, runtime, role_contract="Ordinary task"
+            )
+
     def test_post_sync_unloaded_roles_use_current_contract_and_explicit_routes(self):
         runtime = self.runtime(roles={})
         runtime["models"].append(
-            {"id": "deep-test", "capabilities": ["deep", "strong"], "efforts": ["high"]}
+            {"id": "design-model", "capabilities": ["deep", "strong"], "efforts": ["high"]}
         )
         roles = pathlib.Path(__file__).resolve().parents[1] / "skills/devcrew-setup/assets/agents"
         cases = (
-            ("planner", {"decision_complexity": "ROUTINE"}, "decision-agent", "strong-test", "low"),
-            ("executor", {}, "executor-agent", "bounded-test", "medium"),
-            ("reviewer", {"risk": "low"}, "reviewer-agent", "strong-test", "medium"),
-            ("reviewer", {"risk": "high"}, "reviewer-agent", "strong-test", "high"),
-            ("planner", {"decision_complexity": "DEEP"}, "decision-agent", "deep-test", "high"),
+            (
+                "planner",
+                {"decision_complexity": "ROUTINE"},
+                "decision-agent",
+                "review-model",
+                "low",
+            ),
+            ("executor", {}, "executor-agent", "work-model", "medium"),
+            ("reviewer", {"risk": "low"}, "reviewer-agent", "review-model", "high"),
+            ("reviewer", {"risk": "high"}, "reviewer-agent", "review-model", "high"),
+            ("planner", {"decision_complexity": "DEEP"}, "decision-agent", "design-model", "high"),
         )
         original = (
             "PROJECT_ROOT: /workspace/DEMO-103\n"
@@ -2532,6 +2623,8 @@ class AgentContext(unittest.TestCase):
                     (expected_model, expected_effort),
                 )
                 self.assertTrue(prepared["spawn"]["message"].startswith(contract + "\n"))
+                policy = roles.parents[2] / "devcrew-task/references/targeted-testing.md"
+                self.assertIn(policy.read_text(), prepared["spawn"]["message"])
                 if role == "planner":
                     for preserved in (
                         "PROJECT_ROOT: /workspace/DEMO-103",
@@ -2581,7 +2674,7 @@ class AgentContext(unittest.TestCase):
             roles={
                 "decision-agent": {
                     "available": True,
-                    "model": "deep-test",
+                    "model": "design-model",
                     "reasoning_effort": "high",
                 }
             }
@@ -2655,7 +2748,7 @@ class AgentContext(unittest.TestCase):
             self.assertEqual(prepared["spawn"]["agent_type"], "default")
             self.assertEqual(
                 (prepared["spawn"]["model"], prepared["spawn"]["reasoning_effort"]),
-                ("bounded-test", "medium"),
+                ("work-model", "medium"),
             )
             self.assertFalse(prepared["route"]["ROUTE_APPLIED"])
 

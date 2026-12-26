@@ -43,7 +43,7 @@ class FrontDoorContract(unittest.TestCase):
         self.assertIn("RUNTIME_CAPABILITY_MISSING", self.skill)
         self.assertIn("LARGE", self.routing)
         self.assertIn("Prompt length and risk alone do not justify autopilot", self.routing)
-        self.assertIn("bounded model at low effort", self.routing)
+        self.assertIn("economy/low for trivial classification", self.routing)
         for intent in (
             "IMPLEMENT",
             "DIAGNOSE",

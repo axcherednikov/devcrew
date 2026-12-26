@@ -8,6 +8,8 @@ import tomllib
 import unittest
 from unittest import mock
 
+from devcrew_test_helpers import fixture_cli
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CLI = ROOT / "scripts" / "devcrew.py"
 
@@ -15,7 +17,11 @@ CLI = ROOT / "scripts" / "devcrew.py"
 class DevCrewCLITest(unittest.TestCase):
     def run_cli(self, *args, cwd=None):
         return subprocess.run(
-            [sys.executable, str(CLI), *map(str, args)],
+            [
+                sys.executable,
+                *(fixture_cli() if args[0] in ("run-check", "flaky-hunt") else [str(CLI)]),
+                *map(str, args),
+            ],
             cwd=cwd or ROOT,
             text=True,
             capture_output=True,
@@ -312,25 +318,12 @@ class DevCrewCLITest(unittest.TestCase):
         self.assertTrue((project / "memory/README.md").exists())
         self.assertFalse((project / "docs/devcrew").exists())
         self.assertEqual(len(list((project / ".codex/agents").glob("*.toml"))), 12)
-        expected_efforts = {
-            "scout": "low",
-            "doc-digest": "low",
-            "executor-agent": "low",
-            "decision-agent": "medium",
-            "product-agent": "high",
-            "test-runner": "low",
-            "tester": "high",
-            "architect-agent": "high",
-            "api-analyst": "high",
-            "claim-verifier": "high",
-            "reviewer-agent": "low",
-            "gitlab-commenter": "medium",
-        }
-        for name, expected in expected_efforts.items():
-            with self.subTest(role=name):
-                role = tomllib.loads((project / ".codex/agents" / (name + ".toml")).read_text())
+        for path in (project / ".codex/agents").glob("*.toml"):
+            with self.subTest(role=path.stem):
+                role = tomllib.loads(path.read_text())
+                self.assertEqual(role["name"], path.stem)
                 self.assertNotIn("model", role)
-                self.assertEqual(role["model_reasoning_effort"], expected)
+                self.assertNotIn("model_reasoning_effort", role)
         context = project / "docs/context.md"
         context.write_text("user context\n")
         second = self.run_cli("init", "--project", project)
@@ -421,12 +414,12 @@ class DevCrewCLITest(unittest.TestCase):
             "print('ok')",
         )
         record = pathlib.Path(result.stdout.strip().splitlines()[0])
-        payload = json.loads(record.read_text())
+        original = record.read_bytes()
+        payload = json.loads(original)
         payload["schema_version"] = True
         record.write_text(json.dumps(payload))
         self.assertNotEqual(self.run_cli("verify-check", "--record", record).returncode, 0)
-        payload["schema_version"] = 1
-        record.write_text(json.dumps(payload))
+        record.write_bytes(original)
         (project / "new.txt").write_text("dirty")
         subprocess.run(["git", "-C", str(project), "add", "new.txt"], check=True)
         subprocess.run(

@@ -7,13 +7,15 @@ description: "Execute the requested phase of an existing task graph with separat
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 For each task in the requested phase, apply the shared [task readiness rule](../devcrew-task/references/task-readiness.md) through the owning workflow; preserve its existing execution and review gates.
 
 Apply the mandatory [loop guard](../devcrew-task/references/loop-guard.md): on `LOOP_DETECTED`, stop dependent automatic work, preserve evidence and resolve the technical blocker internally when possible. Ask the user only for a concrete owner decision, missing data/access or material work/cost authorization.
 
 For collaboration-agent dispatch and completion, follow the shared [agent waiting procedure](../devcrew-task/references/agent-waiting.md). Keep the coordinator active through result delivery and the existing verification and review gates.
 
-Use for an authorized autonomous run of an existing project task graph. Finish one task at a time within the requested phase. This is an in-session multi-agent orchestrator, not a background scheduler. It does not authorize publishing, pushing, deployment, new native Codex tasks, or a new architecture. A prohibition on commits conflicts with this workflow: stop for that decision before execution rather than running a commitless queue.
+Use for an authorized autonomous run of an existing project task graph. Finish one task at a time within the requested phase. This is an in-session multi-agent orchestrator, not a background scheduler. Autopilot alone does not authorize publishing, pushing, deployment, new native Codex tasks, or a new architecture. If the user explicitly requests delivery through a merge request or pull request, the coordinator pushes the reviewed task branch and opens or updates that MR or PR after verification and final review without another confirmation. Do not merge it unless requested. A prohibition on commits conflicts with this workflow: stop for that decision before execution rather than running a commitless queue.
 
 Apply [task checkout policy](../devcrew-task/references/checkout-policy.md): the current working directory is the default. Worktrees and parallel writers require an explicit user instruction; this workflow does not grant it. Keep an existing working branch; on the primary branch automatically branch from the current HEAD, preserving all local changes. Do not ask the user to choose or confirm a branch.
 
@@ -82,14 +84,14 @@ When real delegation exists:
 - dispatch implementation with `spawn_agent` (or the runtime's documented equivalent) to `executor-agent`; if that custom role is unavailable, use a generic writing agent with the exact executor contract below and disclose the fallback;
 - dispatch review to `reviewer-agent` in a different, separate fresh agent context after the candidate and evidence are stable; if the role is unavailable, use a generic read-only agent with the reviewer contract below;
 - the executor must not review its own work, and the parent must not review it inline;
-- reuse the same executor agent for in-scope fixes when the runtime supports follow-ups, sending only the review findings and any newly relevant evidence;
+- use a fresh claimed executor for each v2 repair cycle; legacy linked followups may reuse the same executor, sending only the review findings and any newly relevant evidence;
 - dispatch executor and reviewer with `fork_turns: "none"` when the runtime exposes it. If the runtime cannot bound inherited history, state that limitation and still send only the bounded task payload.
 
 Every planner, executor, reviewer, and decision spawn in this workflow must be
 prepared through the routed spawn builder and carry its `ROUTE_ID`. Direct
 runtime calls without a route are contract violations and cannot satisfy a
 task gate. After each actual spawn, record `AGENT_ID`, `FORK_TURNS`, and the
-exact route/dispatch through `capacity-report`; only its persisted matching
+exact route/dispatch through the [agent launch protocol](../../docs/runtime-contract.md#agent-launch-protocol); only its persisted matching
 spawn receipt proves the route was applied. A phase reviewer is authoritative
 only after `review-start`, against its exact base/target snapshot, with a fresh
 context and a persisted matching report. An unrouted or inherited-context
@@ -101,13 +103,13 @@ Agent capacity is a hard resource limit. Run executor and reviewer sequentially 
 
 Route by the active runtime's capability/cost class using the shared [cost policy](../../docs/cost-policy.md). Do not hardcode model names in this skill. Economy is the autopilot default. Assess coordination, technical decision, implementation and review complexity separately from risk. Resolve every planner/executor/reviewer/replacement route from an explicit runtime snapshot with `devcrew_cost.route` or `scripts/devcrew_cost.py --runtime RUNTIME.json --request REQUEST.json`.
 
-Simple coordination uses strong/low; complex coordination strong/medium. Planner ROUTINE/NORMAL/HARD uses strong low/medium/high, while DEEP uses the best confirmed deep/high model or an explicit strong/high fallback. An executor requires bounded capability at medium for NORMAL/COMPLEX work, or low effort for an explicitly mechanical slice. Risk, task size, retries and repeated failures never escalate executor capability. Independent review requires strong capability at low/medium/high effort for routine/normal/complex review, always high for HIGH RISK. Block dispatch when the required capability or effort is unavailable. Generic fallback preserves the model and effort selected from the runtime inventory. Narrow factual research uses bounded low/medium. A missing or insufficient accepted plan requires the existing planner stage; adequate plans avoid redundant planning.
+The coordinator uses the host inventory, expected total cost and available effort. Only explicit low-risk trivial work qualifies for economy/low. Use standard/medium for ordinary implementation and strong/high for complex work. An eligible `preferred_models` choice applies to the current dispatch. Use `escalation_reason` for evidence-based escalation. The legacy runtime alias is `executor_escalation`. Use `devcrew_context.specialist_spawn` for advisory specialists outside lifecycle gates. Risk and retries alone never promote the executor. Independent strong review uses medium for routine work and high for normal, complex or HIGH risk review. A missing or insufficient accepted plan requires the existing planner stage. Adequate plans avoid redundant planning.
 
-Keep problems at the correct layer under the accepted plan: `PLAN_INSUFFICIENT` returns to planner; `TASK_TOO_LARGE` returns to coordination/planning for smaller slices; `LOCAL_IMPLEMENTATION_DIFFICULTY` stays with the executor while it remains within the accepted plan. A material decision or disproved assumption requests replan through the existing protocol. Local review fixes remain with the executor within the loop guard; recurrence stops for a user answer. Strong model budget is for decision, architecture, systemic replan and independent review; the executor handles bounded implementation, tests and local fixes to minimize total task cost while preserving quality.
+Return `PLAN_INSUFFICIENT` to the planner and `TASK_TOO_LARGE` to coordination for smaller slices. Keep `LOCAL_IMPLEMENTATION_DIFFICULTY` with the executor role under the loop guard. A material decision or disproved assumption requests replan through the existing protocol.
 
 Persist ROLE, TASK_CLASS, COORDINATION_COMPLEXITY, DECISION_COMPLEXITY, IMPLEMENTATION_COMPLEXITY, REVIEW_COMPLEXITY, RISK, MODEL_CLASS, RESOLVED_MODEL, REASONING_EFFORT and SELECTION_REASON. Unrelated complexity fields are null. Keep reasons compact; do not store chain-of-thought. SYSTEMIC_REPLAN routes back to planner, then an independently selected executor.
 
-Use the context helper's spawn builders and pass the returned explicit `model` and `reasoning_effort` into the actual `spawn_agent` call. These Python helpers only prepare payloads. Project role definitions hold defaults; if a typed role pins conflicting settings, use an available generic agent with the exact role contract and explicit model/effort, or report `AGENT_RUNTIME_REQUIRED`. Never preserve a conflicting default silently. The historical local executor default cannot override the selected route. A prepared route remains unapplied until an effective runtime observation confirms it; record missing confirmation separately and stop on a mismatch.
+Use the context helper's spawn builders and pass the returned explicit `model` and `reasoning_effort` into the actual `spawn_agent` call. These Python helpers only prepare payloads. Project role definitions may have local overrides; if a typed role pins conflicting settings, use an available generic agent with the exact role contract and explicit model/effort, or report `AGENT_RUNTIME_REQUIRED`. Never preserve a conflicting default silently. The historical local executor default cannot override the selected route. A prepared route remains unapplied until an effective runtime observation confirms it; record missing confirmation separately and stop on a mismatch.
 
 The skill cannot downgrade or replace the already-running parent model. Its routing authority is limited to subagent spawn controls exposed by the host; record this as a runtime limitation when the parent's cost class cannot be selected before the run.
 
@@ -115,13 +117,13 @@ The skill cannot downgrade or replace the already-running parent model. Its rout
 
 Apply the shared [agent context policy](../../docs/agent-context.md) to the orchestrator, executors, and reviewers. Read optional `agent_context` from the existing project `.codex/devcrew.json`. Record runtime-supplied observations with unknown fields as null. Run `scripts/devcrew.py context-evaluate --project PROJECT --agent AGENT.json` at safe stage boundaries and before a large new step when a fresh observation exists. Do not infer context from cumulative tokens, transcript length, a model name, or Codex allowance. When no trustworthy context measurement exists, record it unavailable and use the cost policy's bounded logical-stage handoff for long tasks.
 
-The phase lifecycle is independent of telemetry: `phase resume` exposes `executor_lifecycle: NEW_CONTEXT_REQUIRED` for independent executor work, including when measurements are null. Each independent phase receives a new actual executor with `fork_turns: "none"`. Active same-phase repair reports `LOCAL_FIX_CONTINUATION_ALLOWED` and may retain an executor only through the linked continuation receipt protocol. If a required fresh context cannot be started, stop under the required-handoff/runtime/capacity blocker; do not reuse the prior executor or change its route.
+The phase lifecycle is independent of telemetry: `phase resume` exposes `executor_lifecycle: NEW_CONTEXT_REQUIRED` for independent executor work, including when measurements are null. Each independent phase receives a new actual executor with `fork_turns: "none"`. Active same-phase repair reports `LOCAL_FIX_CONTINUATION_ALLOWED` and uses a fresh claimed v2 executor; legacy routes may retain an executor through the linked continuation receipt protocol. If a required fresh context cannot be started, stop under the required-handoff/runtime/capacity blocker; do not reuse the prior executor or change its route.
 
 If the current runtime exposes `get_usage_limits`, use its current result only for separately configured allowance guardrails; the helper can map that result when supplied in the observation. If no such tool exists, record `CODEX_ALLOWANCE_TELEMETRY_NOT_AVAILABLE`. Never scrape the account UI or treat allowance as agent context.
 
 On `HANDOFF_RECOMMENDED`, let the agent finish its current safe atomic step and return a structured state. If more work remains and automatic handoff is enabled, replace it before the next substantial step. On `HANDOFF_REQUIRED`, forbid new substantial work; finish only an indivisible operation whose interruption is riskier, then replace the agent. A hard signal on the first measurement requires immediate handoff. If a required replacement cannot be spawned, stop with `AGENT_HANDOFF_REQUIRED_BUT_UNAVAILABLE`.
 
-Use `context-handoff` to form the compact package with the original task contract and task ID, then call `spawn_agent` with the returned explicit `model`, `reasoning_effort` and `fork_turns: "none"`. Do not fork the old executor or reviewer history. The replacement continues the same task and does not create a commit. Repeat this procedure for multiple handoffs. Spawn each reviewer with a fresh context, and hand off a reviewer that reaches a threshold before it starts another review pass. Do not raise model class merely because context grew; follow the existing cost policy. After each task, use `context-report` for a best-effort usage summary, preserving unknown values.
+Use `context-handoff` to form the compact package with the original task contract and task ID, then claim the replacement route and call `spawn_agent` only on SPAWN_ONCE with the returned explicit `model`, `reasoning_effort` and `fork_turns: "none"`. Do not fork the old executor or reviewer history. The replacement continues the same task and does not create a commit. Repeat this procedure for multiple handoffs. Spawn each reviewer with a fresh context, and hand off a reviewer that reaches a threshold before it starts another review pass. Do not raise model class merely because context grew; follow the existing cost policy. After each task, use `context-report` for a best-effort usage summary, preserving unknown values.
 
 ## Progressive context
 
@@ -141,6 +143,27 @@ Read applicable `AGENTS.md`, relevant `.codex/devcrew.json` paths, and the Level
 Apply [devcrew-coordinate](../devcrew-coordinate/SKILL.md) for dependency truth, ownership, inventory, and resume reconciliation, but keep the parent read to compact artifacts. Brief/ADR requirements outrank task details. Never rewrite acceptance criteria to fit implementation.
 
 Before selection and each commit, inspect HEAD, index, tracked/untracked changes, and active writers. Unknown dirty state or unexplained HEAD/index changes are a hard stop: preserve them; do not stash, reset, clean, stage, or commit them. On resume, recognize owned changes only from the recorded baseline and exact diff, and reconcile any already-created commit before retrying.
+
+Before the first READY computation or executor dispatch, run the read-only
+`python3 <plugin-root>/scripts/devcrew.py phase-coverage --input FILE` check
+for the frozen requested phase. Build `FILE` as a temporary JSON snapshot from
+the authoritative brief/EPIC, decision records, and task cards/index; do not
+create or maintain a second requirements registry. The input contains
+`requested_phase_id` and a `phases` array. Each phase has `id`, `sources`
+(nonempty authoritative references), `requirements` (`id`, `status` of
+`CONFIRMED` or `UNCONFIRMED`, and `source`), `decisions` (`id`, `status` of
+`ACCEPTED`, `PROPOSED`, or `REJECTED`, and a citation for accepted decisions),
+and `tasks` (`id`, `requirement_ids`, and `decision_ids`). The requested
+phase's inventory must be complete; other phases may be present but are
+ignored. A confirmed requirement must link to at least one task in that
+phase. Every task must link to a confirmed requirement or an accepted, cited
+decision in that phase. Unknown, unconfirmed, uncited, or cross-phase
+references do not count.
+On `BLOCKED`, report the concrete IDs and missing source/link information and
+stop before choosing a task. On `PASS`, continue with the existing READY
+formula and selection order. Existing graphs need no migration: when their
+authoritative artifacts cannot supply the snapshot or a reference, the check
+blocks with the missing context. The command does not mutate graph artifacts.
 
 ## Compute READY and choose one task
 
@@ -166,7 +189,7 @@ ACCEPTANCE:
 DEPENDENCIES:
 RELEVANT FILES:
 RELEVANT ADR/BRIEF SECTIONS:
-VERIFICATION STRATEGY:
+VERIFICATION STRATEGY: affected paths and dependencies, justified selectors, CI gaps, worker budget and check owner
 OWNED PATHS:
 BASELINE/EVIDENCE PATHS:
 LANGUAGE_PROFILE: (when relevant: primary/affected languages, supported version/range, runtime/framework, relevant library versions, evidence paths)
@@ -217,9 +240,9 @@ Use the shared [technical replan and escalation protocol](../devcrew-task/refere
 
 ## Deterministic verification
 
-Run declared deterministic checks directly through the runtime's command tool, preferably with `scripts/devcrew.py run-check` when recorded evidence is required. Do not dispatch a reasoning model merely to wait for PHPUnit, lint, static analysis, `git diff --check`, or a benchmark command. Keep full logs in evidence files and retain only command, exit code, concise result, and record path in the orchestration context.
+Use `scripts/devcrew.py run-check --coverage FILE` for automated verification. Run checks and retries autonomously with the same `--task-id` across agents, repairs, replanning and resume. Record uncertain worker limits and run heavy checks one at a time. Never fall back to a direct shell launch. Do not dispatch a reasoning model merely to wait for PHPUnit, lint, static analysis, `git diff --check`, or a benchmark command. Keep full logs in evidence files and retain only command, exit code, concise result, and record path in the orchestration context.
 
-The executor may run targeted RED/GREEN checks while implementing. After its return, the orchestrator runs the required final checks on the settled tree. Follow the shared [review repair and verification scope](../devcrew-task/references/replan-protocol.md#review-handoff): Every candidate/final commit, including a `LOCAL_FIX` replacement, requires a fresh successful full test suite on the current tree. Targeted checks remain available during development; DevCrew does not classify them; a repeated failure requires evidence-backed progress and cost assessment rather than an automatic owner question; reuse one bounded impact inventory. Use `check-summary` to keep command output bounded. A failed, skipped, stale, or unavailable required check cannot certify success. Long benchmark or live evaluation work belongs to the executor or a purpose-built runner agent with bounded output, never the parent context.
+The executor may run targeted RED/GREEN checks while implementing. After its return, the orchestrator verifies current evidence and runs only outstanding required checks on the settled tree. Follow the shared [review repair and verification scope](../devcrew-task/references/replan-protocol.md#review-handoff): For `LOCAL_FIX` rerun only failed and related tests. Require fresh evidence for all approved bindings. Record the technical reason for any full local regression and run it without a confirmation step. A repeated failure requires evidence-backed progress and cost assessment rather than an automatic owner question; reuse one bounded impact inventory. Use `check-summary` to keep command output bounded. A failed, skipped, stale, or unavailable required check cannot certify success. Long benchmark or live evaluation work belongs to the executor or a purpose-built runner agent with bounded output, never the parent context.
 
 ## Independent reviewer package
 
@@ -227,8 +250,9 @@ After verification succeeds, dispatch a reviewer in a separate fresh agent conte
 
 - the task contract and relevant ADR/brief sections;
 - baseline and final git diff (or exact commands/paths to obtain them);
-- verification evidence and TDD history where applicable;
+- verification scope, rationale, evidence and TDD history where applicable;
 - concise implementation summary and the cost-policy risk classification;
+- previous candidate findings and advisories for re-review, when applicable
 - explicit read-only scope.
 
 Do not send executor reasoning or the whole conversation. The reviewer applies [devcrew-review](../devcrew-review/SKILL.md) to correctness, acceptance, architecture compliance, scope drift, test quality, backward compatibility, security, and applicable TDD evidence, then returns:
@@ -241,9 +265,41 @@ NON_BLOCKING_FINDINGS:
 EVIDENCE_LIMITS:
 ```
 
+Separately return the [release verdict](../devcrew-review/references/coverage.md#release-verdict) with blocking and non-blocking issues, traced scenarios and limits. Relay it for the latest candidate in the user-facing result. A task PASS cannot certify the release of an entire phase.
+
 Scope drift, future-task implementation, changed acceptance, or a brief/ADR violation is FAIL even when tests pass. Classify by root cause, not finding count: `LOCAL_FIX` findings return to the executor; `SYSTEMIC_REPLAN` goes to decision-agent before executor work resumes; `OWNER_DECISION_REQUIRED` pauses dependent work for the owner. On FAIL, send only the blocking findings and necessary bounded evidence to the relevant next recipient. Reviewer remains read-only and coordinator owns dispatch. Then rerun affected verification and dispatch a new fresh reviewer context over the final candidate. If the corrected candidate fails again, assess evidence, the bounded next action and cost before continuing internally. Stop repeated actions without discriminating evidence or oscillation with `LOOP_DETECTED`; ask the user only for a concrete owner boundary. Reconsider a disproven review on the same candidate with preserved history and fresh independent review. Never reuse a reviewer that saw or produced the implementation, and never commit on FAIL. The reviewer uses existing verification evidence and performs only targeted spot checks when needed.
 
 ## Final gate, commit, and next task
+
+### User-visible phase acceptance
+
+Before closing a phase that has a user-visible result, select one end-to-end
+scenario from the confirmed brief and record its requirement, exact actions,
+and expected result before running QA. Keep the ordinary close path for a
+phase with no user-visible scenario. After implementation and deterministic
+verification, carry out only the recorded actions through the real product
+interface; do not add writes, object identifiers, or persistence checks that
+the criterion does not call for. Compare observations with the recorded
+expectation and link the result to the saved API or web QA report appropriate
+to the interface. Report `PASS` when observations meet the expectation; report
+`FAIL` with the exact failing step, expected result, and observation when they
+do not; use `unverified` with the concrete reason when required evidence is
+missing. Task/card completion and passing unit tests do not establish scenario
+success.
+
+Include a process restart and any post-restart navigation only when they are
+explicit in the selected scenario. Confirm the actual stop and new process,
+and link each QA report to the environment lifecycle it observes; a report
+bound to a stopped process is historical evidence only. For web QA, follow
+the documented source-run and fresh-environment procedure. If the reports
+cannot reliably establish the expected state on the new process, report
+`unverified` with the concrete limitation. Static tests supplement live
+evidence.
+
+The synthetic DraftBox demonstration for this requirement uses two separate
+attempts: the same save/restart/reopen expectation must fail on the deliberately
+broken restoration path and pass on the corrected path. Preserve both run IDs
+and their observations in that demonstration's evidence.
 
 Prepare task/card/index completion updates before final verification/review. A PASS on the unchanged captured HEAD and fingerprint remains valid through staging. Semantic edits require affected checks and independent review of the changed diff; a mechanical formatting/metadata fix requires relevant deterministic checks and an explicit semantic-diff comparison. Run declared pre-commit checks directly; if none exist, use `git diff --check` plus complete staged-diff inspection. Formatter or hook mutations invalidate affected evidence. Never bypass hooks.
 

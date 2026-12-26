@@ -1,3 +1,4 @@
+0.33.0 — 2026-12-26 — Route agents by complexity and cost, recover launches, and verify requirements across delivery and review.
 0.24.5 — 2026-11-19 — Simplify phase manifest validation and enforce Python style in CI.
 0.24.4 — 2026-11-18 — Stabilize Git snapshot tests.
 0.24.3 — 2026-11-18 — Cross-platform maintenance release.

@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from devcrew_test_helpers import fixture_cli, reserve_controller
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -43,7 +45,7 @@ def commit_candidate_process(project, task, manifest, receipt, bindings, results
         checked = subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "scripts/devcrew.py"),
+                *fixture_cli(),
                 "run-check",
                 "--project",
                 str(project),
@@ -78,6 +80,8 @@ def commit_candidate_process(project, task, manifest, receipt, bindings, results
 
 class CandidateCommitTests(unittest.TestCase):
     worktree_request = "Use a worktree for this task"
+
+    check_argv = [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"]
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -141,7 +145,7 @@ class CandidateCommitTests(unittest.TestCase):
             {
                 "index": 0,
                 "verification": "check owned behavior",
-                "argv": [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
+                "argv": self.check_argv,
             }
         ]
         self.manifest_path = devcrew_phase.manifest_path(self.host, "T01")
@@ -151,10 +155,15 @@ class CandidateCommitTests(unittest.TestCase):
         )
         runtime = {
             "models": [
-                {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]}
+                {
+                    "id": "work-model",
+                    "capabilities": ["standard"],
+                    "efforts": ["low", "medium"],
+                }
             ],
             "roles": {"executor-agent": {"available": True, "supports_overrides": True}},
             "generic_available": True,
+            "dispatch_protocol": 1,
             "explicit_model_effort": True,
         }
         prepared = devcrew_context.routed_task_spawn(
@@ -207,7 +216,7 @@ class CandidateCommitTests(unittest.TestCase):
             execution_root=self.task,
             task_id="T01",
             name="preflight",
-            command=[sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
+            command=self.check_argv,
         )
         if check_payload["status"] != "passed":
             raise AssertionError(check_payload)
@@ -237,7 +246,7 @@ class CandidateCommitTests(unittest.TestCase):
                     {
                         "index": 0,
                         "verification": "check owned behavior",
-                        "argv": [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
+                        "argv": self.check_argv,
                     }
                 ]
             )
@@ -298,7 +307,7 @@ class CandidateCommitTests(unittest.TestCase):
             checked = subprocess.run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts/devcrew.py"),
+                    *fixture_cli(),
                     "run-check",
                     "--project",
                     str(self.host),
@@ -352,7 +361,7 @@ class CandidateCommitTests(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "scripts/devcrew.py"),
+                *fixture_cli(),
                 "phase",
                 "candidate-commit",
                 "--project",
@@ -425,7 +434,7 @@ class CandidateCommitTests(unittest.TestCase):
             result = subprocess.run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts/devcrew.py"),
+                    *fixture_cli(),
                     "run-check",
                     "--project",
                     str(self.host),
@@ -469,7 +478,7 @@ class CandidateCommitTests(unittest.TestCase):
             result = subprocess.run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts/devcrew.py"),
+                    *fixture_cli(),
                     "run-check",
                     "--project",
                     str(self.host),
@@ -619,7 +628,7 @@ class CandidateCommitTests(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "scripts/devcrew.py"),
+                *fixture_cli(),
                 "phase",
                 "candidate-commit",
                 "--project",
@@ -800,7 +809,7 @@ class CandidateCommitTests(unittest.TestCase):
             result = subprocess.run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts/devcrew.py"),
+                    *fixture_cli(),
                     "run-check",
                     "--project",
                     str(self.host),
@@ -819,8 +828,19 @@ class CandidateCommitTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             record_path = pathlib.Path(result.stdout.splitlines()[0])
             payload = json.loads(record_path.read_text())
+            # Exercise tree validation with a self-consistent latest receipt.
             payload["candidate_tree_before"] = "0" * len(self.base)
             record_path.write_text(json.dumps(payload))
+            import devcrew_testing
+
+            latest = devcrew_testing.last_attempt(
+                record_path.parent, self.task.resolve(), "T01", argv
+            )
+            latest.write_text(
+                json.dumps(
+                    {"record": record_path.name, "digest": devcrew_testing.file_digest(record_path)}
+                )
+            )
             return str(record_path)
 
         with self.assertRaises(devcrew_phase.PhaseError) as caught:
@@ -841,7 +861,7 @@ class CandidateCommitTests(unittest.TestCase):
             result = subprocess.run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts/devcrew.py"),
+                    *fixture_cli(),
                     "run-check",
                     "--project",
                     str(self.host),
@@ -893,7 +913,7 @@ class CandidateCommitTests(unittest.TestCase):
             result = subprocess.run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts/devcrew.py"),
+                    *fixture_cli(),
                     "run-check",
                     "--project",
                     str(self.host),
@@ -960,3 +980,38 @@ class CandidateCommitTests(unittest.TestCase):
             )
         self.assertEqual(caught.exception.code, "PHASE_SCOPE_VIOLATION", caught.exception.message)
         self.assertEqual(self.git(self.task, "rev-parse", "HEAD"), self.base)
+
+
+class LegacyProjectBinding(unittest.TestCase):
+    setUpClass = classmethod(reserve_controller)
+
+    def test_frozen_project_command_runs_without_coverage_or_prompt(self):
+        fixture = CandidateCommitTests()
+        fixture.check_argv = [
+            sys.executable,
+            "-B",
+            "-c",
+            "from pathlib import Path; assert Path('owned.txt').read_text().strip() == 'candidate'",
+        ]
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/devcrew.py"),
+                "phase",
+                "candidate-commit",
+                "--project",
+                fixture.host,
+                "--task-id",
+                "T01",
+                "--verification-bindings",
+                fixture.bindings,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("check_started", result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "PHASE_COMMITTED_AWAITING_REVIEW")

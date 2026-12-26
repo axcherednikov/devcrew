@@ -324,7 +324,7 @@ class TaskExecutionPolicyContract(unittest.TestCase):
         self.assertIn("same executor", self.strategy)
         self.assertIn("rerun affected checks", self.strategy)
         self.assertIn("mandatory independent review stage", self.review)
-        self.assertIn("In AGENT EXECUTION, return the finding to the same executor", self.replan)
+        self.assertIn("In AGENT EXECUTION, dispatch the executor role", self.replan)
 
     def test_systemic_replan_and_owner_decision_routes_are_preserved(self):
         self.assertIn("SYSTEMIC_REPLAN", self.strategy)
@@ -543,7 +543,7 @@ class TaskExecutionPolicyContract(unittest.TestCase):
         self.assertIn("TECHNICAL_REPLAN", self.replan)
 
     def test_postflight_routes_local_fix_without_coordinator_implementation(self):
-        self.assertIn("`LOCAL_FIX` to the same executor", self.postflight)
+        self.assertIn("`LOCAL_FIX` to the executor role", self.postflight)
         self.assertIn("`SYSTEMIC_REPLAN` to decision-agent and then executor", self.postflight)
         self.assertIn("`OWNER_DECISION_REQUIRED` to the user", self.postflight)
         self.assertIn("coordinator does not edit delegated production code", self.postflight)
@@ -554,7 +554,7 @@ class TaskExecutionPolicyContract(unittest.TestCase):
         self.assertIn("RUNTIME_ERROR` is exactly", self.postflight)
         self.assertIn("Interrupting an agent does not", self.postflight)
 
-    def test_task_executor_payload_is_bound_to_task_worktree_and_preserves_bounded_medium_route(
+    def test_task_executor_payload_is_bound_to_task_worktree_and_preserves_standard_medium_route(
         self,
     ):
         directory = tempfile.TemporaryDirectory()
@@ -638,7 +638,12 @@ class TaskExecutionPolicyContract(unittest.TestCase):
             "models": [
                 {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]},
                 {
-                    "id": "strong-test",
+                    "id": "work-model",
+                    "capabilities": ["standard"],
+                    "efforts": ["low", "medium"],
+                },
+                {
+                    "id": "review-model",
                     "capabilities": ["strong"],
                     "efforts": ["low", "medium", "high"],
                 },
@@ -646,11 +651,12 @@ class TaskExecutionPolicyContract(unittest.TestCase):
             "roles": {
                 "executor-agent": {
                     "available": True,
-                    "model": "strong-test",
+                    "model": "review-model",
                     "reasoning_effort": "high",
                 }
             },
             "generic_available": True,
+            "dispatch_protocol": 1,
             "explicit_model_effort": True,
         }
         route = devcrew_cost.route(
@@ -676,7 +682,7 @@ class TaskExecutionPolicyContract(unittest.TestCase):
         )
         spawn = payload["spawn"]
         self.assertEqual(spawn["agent_type"], "default")
-        self.assertEqual((spawn["model"], spawn["reasoning_effort"]), ("bounded-test", "medium"))
+        self.assertEqual((spawn["model"], spawn["reasoning_effort"]), ("work-model", "medium"))
         for field in (
             "TASK_ID",
             "PROJECT_ROOT",
@@ -726,11 +732,89 @@ class TaskExecutionPolicyContract(unittest.TestCase):
         self.assertIn("Technical replans remain internal", self.replan)
         self.assertIn("one analogous path", self.replan)
 
-    def test_every_candidate_and_final_commit_requires_fresh_full_suite(self):
-        rule = "Every candidate/final commit, including a `LOCAL_FIX` replacement, requires a fresh successful full test suite on the current tree."
-        for document in (self.replan, self.postflight, self.autopilot):
-            self.assertIn(rule, document)
-            self.assertIn("DevCrew does not classify", document)
+    def test_candidates_require_targeted_evidence_without_a_blanket_full_suite(self):
+        for document in (
+            self.task,
+            self.replan,
+            self.postflight,
+            self.autopilot,
+            (ROOT / "docs/runtime-contract.md").read_text(),
+            (ROOT / "docs/cost-policy.md").read_text(),
+        ):
+            self.assertIn("targeted-testing.md", document)
+            self.assertNotIn("fresh successful full test suite", document)
+            self.assertNotIn("fresh successful full-suite verification", document)
+
+    def test_testing_policy_reaches_workflows_and_all_shipped_roles(self):
+        import tomllib
+
+        skills = ROOT / "skills"
+        for path in skills.glob("*/SKILL.md"):
+            if path.parent.name in {"devcrew-small-talk", "devcrew-commit-message"}:
+                continue  # Style and message-only skills never own checks.
+            with self.subTest(skill=path.parent.name):
+                self.assertIn("targeted-testing.md", path.read_text())
+        duties = {
+            "decision-agent": "impact analysis",
+            "executor-agent": "failed and related tests",
+            "test-runner": "failed and related tests",
+            "reviewer-agent": "coverage rationale",
+        }
+        for path in (skills / "devcrew-setup/assets/agents").glob("*.toml"):
+            with self.subTest(role=path.stem):
+                instructions = tomllib.loads(path.read_text())["developer_instructions"]
+                self.assertIn("targeted-testing.md", instructions)
+                self.assertIn("Execution Controller", instructions)
+                self.assertNotIn("explicit user approval", instructions)
+                if path.stem in duties:
+                    self.assertIn(duties[path.stem], instructions)
+
+    def test_requested_merge_request_includes_publication_after_review(self):
+        for workflow in (self.task, self.autopilot):
+            self.assertIn("delivery through a merge request or pull request", workflow)
+            self.assertIn("final review", workflow)
+            self.assertIn("without another confirmation", workflow)
+            self.assertNotIn("permission_diff", workflow)
+            self.assertNotIn("check-approval", workflow)
+
+    def test_testing_policy_preserves_autonomy_resources_and_acceptance(self):
+        policy = " ".join(
+            (ROOT / "skills/devcrew-task/references/targeted-testing.md").read_text().split()
+        )
+        for required in (
+            "affected dependencies",
+            "unit, integration and regression",
+            "only failed and related tests",
+            "autonomously without asking the user",
+            "full local runs",
+            "tools with unknown parallelism",
+            "expand targeted checks",
+            "existing CI",
+            "Report missing or incomplete CI",
+            "two local workers in total",
+            "explicit user override",
+            "static analysis",
+            "one heavy check at a time",
+            "Do not repeat",
+            "every frozen binding",
+            "Never weaken",
+        ):
+            with self.subTest(rule=required):
+                self.assertIn(required, policy)
+
+    def test_discovery_controller_boundary_and_ci_result_are_explicit(self):
+        policy = " ".join(
+            (ROOT / "skills/devcrew-task/references/targeted-testing.md").read_text().split()
+        )
+        for phrase in (
+            "manifests, scripts, Makefiles",
+            "without executing them during discovery",
+            "cannot intercept raw shell commands",
+            "CONFIGURED means requested parameters",
+            "NOT_RUN, PENDING, FAILED, UNAVAILABLE or PASSED",
+            "verified run reference, matching commit SHA",
+        ):
+            self.assertIn(phrase, policy)
 
     def test_systemic_replan_reuses_one_bounded_impact_inventory(self):
         self.assertIn("one bounded impact inventory", self.replan)

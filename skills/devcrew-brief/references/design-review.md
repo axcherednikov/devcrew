@@ -33,9 +33,9 @@ Run after the applicable first-pass checks succeed and discrepancies are correct
 
 ## When delegation is justified, use a reviewer qualified for strong reasoning
 
-Use the model configured for this check. The work requires reasoning about timelines, budgets and contradictions between implementation and principles. The project model setting takes precedence over the default.
+Select a `strong` model for this check. The work requires reasoning about timelines, budgets and contradictions between implementation and principles.
 
-Use a bounded Codex role with the named brief and configured role model; record the actual role and result.
+Use a bounded Codex role with the named brief and explicit model and effort selected under the [cost policy](../../../docs/cost-policy.md); record the actual role and result.
 
 Supply **all** files containing architecture decisions or implementation sequencing when the task needs them. Both may be sections of a single self-contained file. Provide paths to key source files when the reviewer needs to verify a project dependency, a supported toolchain version, a build flag or the number of concurrent workers.
 

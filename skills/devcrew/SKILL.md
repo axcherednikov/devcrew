@@ -7,6 +7,8 @@ description: "Select a source and outcome, then hand the request to the appropri
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 For every substantive request, follow the shared [task readiness rule](../devcrew-task/references/task-readiness.md); the selected owning workflow performs its research and applies the rule in proportion to the task.
 
 Use this skill for ordinary requests to DevCrew. Act as a thin router and coordinator, not as an implementation workflow. Resolve the source, classify the requested outcome, select one owning workflow, and continue through that workflow when the runtime supports internal skill dispatch. Read [routing](references/routing.md), [source resolution](references/source-resolution.md), and [handoff](references/handoff.md) as needed. The selected workflow remains authoritative for its own execution. Requests to run local QA, find or read a saved QA attempt, or replay a QA scenario or defect route to `devcrew-qa`; preparing a QA handoff remains `devcrew-handoff`, and “review/check this MR” remains `devcrew-review`. A requested implementation followed by handoff runs implementation and its verification first, then handoff from confirmed evidence only.
@@ -19,8 +21,7 @@ thread/turn (plus authorized attachment readers), select the ordinary
 current-chat lifecycle before formal source binding. Derive bounded
 requirements, acceptance and event/message digests without persisting prompt
 bytes; persist and accept the planner's technical plan before executor dispatch,
-then issue every role through `ordinary issue-dispatch` and record the observed
-spawn. A fresh reviewer must make those host reads, verify the message digest,
+then issue every role through `ordinary issue-dispatch` and follow the [agent launch protocol](../../docs/runtime-contract.md#agent-launch-protocol). A fresh reviewer must make those host reads, verify the message digest,
 and report independently derived outcomes/omissions. A truncated or unavailable
 host source is `ORDINARY_SOURCE_CONTEXT_REQUIRED` unless the exact original
 source is independently readable through an authorized attachment reader or

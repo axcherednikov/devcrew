@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 import test_devcrew
+from devcrew_test_helpers import fixture_coverage
 
 
 class OrdinaryLifecycleTests(unittest.TestCase):
@@ -896,13 +897,19 @@ class OrdinaryLifecycleTests(unittest.TestCase):
             "models": [
                 {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]},
                 {
-                    "id": "strong-test",
+                    "id": "work-model",
+                    "capabilities": ["standard"],
+                    "efforts": ["low", "medium"],
+                },
+                {
+                    "id": "review-model",
                     "capabilities": ["strong"],
                     "efforts": ["low", "medium", "high"],
                 },
             ],
             "roles": {"planner-agent": {"available": True, "supports_overrides": True}},
             "generic_available": True,
+            "dispatch_protocol": 1,
             "explicit_model_effort": True,
         }
         prepared = devcrew_context.routed_spawn(
@@ -1093,17 +1100,18 @@ class OrdinaryLifecycleTests(unittest.TestCase):
     def spawn(self, project, task_id, role, agent_id, *, typed=True, requirements_scope=None):
         runtime = project / ".codex" / "checks" / f"{role}-runtime.json"
         runtime.parent.mkdir(parents=True, exist_ok=True)
-        model = "bounded-test" if role == "executor" else "strong-test"
+        model = "work-model" if role == "executor" else "review-model"
         effort = "medium"
         runtime.write_text(
             json.dumps(
                 {
+                    "dispatch_protocol": 1,
                     "explicit_model_effort": True,
                     "generic_available": True,
                     "models": [
                         {
                             "id": model,
-                            "capabilities": ["bounded", "strong", "deep"],
+                            "capabilities": ["standard", "strong"],
                             "efforts": ["low", effort, "high"],
                             "priority": 1,
                         }
@@ -1203,6 +1211,9 @@ class OrdinaryLifecycleTests(unittest.TestCase):
                     "REQUIREMENT_IDS": requirement_ids,
                     "STEPS": ["Implement the bounded change."],
                     "OWNED_SCOPE": ["tracked.txt"],
+                    "COVERAGE": fixture_coverage(
+                        ["tracked.txt"], [sys.executable, "-c", "print('ok')"]
+                    ),
                     "VERIFICATION": ["Run targeted check."],
                     "ROUTING": state["routing"],
                 }
@@ -1248,6 +1259,9 @@ class OrdinaryLifecycleTests(unittest.TestCase):
         return json.loads(result.stdout)["candidate"]
 
     def candidate_after_accepted_plan(self, project, task_id, agent_id="executor-a"):
+        state = json.loads((project / ".codex/tasks" / f"{task_id}.ordinary.json").read_text())
+        coverage = project / ".codex/checks/followup-coverage.json"
+        coverage.write_text(json.dumps(state["plan"]["report"]["COVERAGE"]))
         check = self.run_cli(
             "run-check",
             "--project",
@@ -1256,6 +1270,8 @@ class OrdinaryLifecycleTests(unittest.TestCase):
             task_id,
             "--name",
             "ordinary-followup",
+            "--coverage",
+            coverage,
             "--",
             sys.executable,
             "-c",
@@ -1588,11 +1604,12 @@ class OrdinaryLifecycleTests(unittest.TestCase):
         runtime.write_text(
             json.dumps(
                 {
+                    "dispatch_protocol": 1,
                     "explicit_model_effort": True,
                     "generic_available": True,
                     "models": [
                         {
-                            "id": "strong-test",
+                            "id": "review-model",
                             "capabilities": ["bounded", "strong"],
                             "efforts": ["medium"],
                             "priority": 1,
@@ -1601,7 +1618,7 @@ class OrdinaryLifecycleTests(unittest.TestCase):
                     "roles": {
                         "decision-agent": {
                             "available": True,
-                            "model": "strong-test",
+                            "model": "review-model",
                             "reasoning_effort": "medium",
                         }
                     },
@@ -1700,11 +1717,12 @@ class OrdinaryLifecycleTests(unittest.TestCase):
         runtime.write_text(
             json.dumps(
                 {
+                    "dispatch_protocol": 1,
                     "explicit_model_effort": True,
                     "generic_available": True,
                     "models": [
                         {
-                            "id": "strong-test",
+                            "id": "review-model",
                             "capabilities": ["bounded", "strong"],
                             "efforts": ["medium"],
                             "priority": 1,
@@ -1713,7 +1731,7 @@ class OrdinaryLifecycleTests(unittest.TestCase):
                     "roles": {
                         "decision-agent": {
                             "available": True,
-                            "model": "strong-test",
+                            "model": "review-model",
                             "reasoning_effort": "medium",
                         }
                     },
@@ -1997,6 +2015,9 @@ class OrdinaryLifecycleTests(unittest.TestCase):
                     "REQUIREMENT_IDS": ["R1", "R2"],
                     "STEPS": ["Implement the scoped work."],
                     "OWNED_SCOPE": ["tests/test_feature.py"],
+                    "COVERAGE": fixture_coverage(
+                        ["tests/test_feature.py"], [sys.executable, "-c", "print('ok')"]
+                    ),
                     "VERIFICATION": ["Run targeted tests."],
                     "ROUTING": state["routing"],
                 }
@@ -2070,6 +2091,9 @@ class OrdinaryLifecycleTests(unittest.TestCase):
         for instruction in (
             "Are all acceptance criteria met?",
             "Each actionable finding",
+            "Three mandatory passes",
+            "Недостаточно данных для решения о выкладке",
+            "Targeted Testing & Resource Policy",
             "HOST_SOURCE_ACCESS",
             "ADVISORIES",
         ):
@@ -2221,11 +2245,12 @@ class OrdinaryLifecycleTests(unittest.TestCase):
         runtime.write_text(
             json.dumps(
                 {
+                    "dispatch_protocol": 1,
                     "explicit_model_effort": True,
                     "generic_available": True,
                     "models": [
                         {
-                            "id": "strong-test",
+                            "id": "review-model",
                             "capabilities": ["bounded", "strong"],
                             "efforts": ["medium"],
                             "priority": 1,
@@ -2234,7 +2259,7 @@ class OrdinaryLifecycleTests(unittest.TestCase):
                     "roles": {
                         "decision-agent": {
                             "available": True,
-                            "model": "strong-test",
+                            "model": "review-model",
                             "reasoning_effort": "medium",
                         }
                     },
@@ -2422,6 +2447,14 @@ class OrdinaryLifecycleTests(unittest.TestCase):
         second = self.candidate_after_accepted_plan(project, task_id)
         self.assertNotEqual(second["id"], first["id"])
         passing = self.report(project, task_id, second)
+        message = json.loads(state_path.read_text())["issued_dispatches"][-1]["prepared"]["spawn"][
+            "message"
+        ]
+        brief = json.loads(message.split("ORDINARY_CURRENT_CHAT: ", 1)[1].splitlines()[0])
+        self.assertEqual(
+            brief["PRIOR_REVIEWS"],
+            [{"CANDIDATE_ID": first["id"], "FINDINGS": failed["FINDINGS"], "ADVISORIES": []}],
+        )
         self.assertEqual(
             self.run_cli(
                 "ordinary",
@@ -3097,6 +3130,9 @@ class OrdinaryLifecycleTests(unittest.TestCase):
                     "REQUIREMENT_IDS": ["R1", "R2"],
                     "STEPS": ["Implement the plan."],
                     "OWNED_SCOPE": ["tracked.txt"],
+                    "COVERAGE": fixture_coverage(
+                        ["tracked.txt"], [sys.executable, "-c", "print('ok')"]
+                    ),
                     "VERIFICATION": ["Run checks."],
                     "ROUTING": state["routing"],
                 }
@@ -3175,6 +3211,9 @@ class OrdinaryLifecycleTests(unittest.TestCase):
                     "REQUIREMENT_IDS": ["R1", "R2"],
                     "STEPS": ["Use the bounded change."],
                     "OWNED_SCOPE": ["tracked.txt"],
+                    "COVERAGE": fixture_coverage(
+                        ["tracked.txt"], [sys.executable, "-c", "print('ok')"]
+                    ),
                     "VERIFICATION": ["Run the targeted check."],
                     "ROUTING": state["routing"],
                 }
@@ -3579,8 +3618,8 @@ class OrdinaryLifecycleTests(unittest.TestCase):
             if item["role"] == "executor"
         )
         self.assertEqual(planner_route["REASONING_EFFORT"], "medium")
-        self.assertEqual(executor_route["MODEL_CLASS"], "bounded")
-        self.assertEqual(executor_route["REASONING_EFFORT"], "medium")
+        self.assertEqual(executor_route["MODEL_CLASS"], "strong")
+        self.assertEqual(executor_route["REASONING_EFFORT"], "high")
         review = self.report(project, task_id, candidate)
         self.assertEqual(
             self.run_cli(
@@ -3646,6 +3685,15 @@ class OrdinaryLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(deep_planner["MODEL_CLASS"], "deep")
         self.assertEqual(deep_planner["REASONING_EFFORT"], "high")
+        self.assertEqual(deep_planner["RESOLUTION_STATUS"], "FALLBACK")
+        mechanical = next(
+            item["prepared"]["route"]
+            for item in second_state["issued_dispatches"]
+            if item["role"] == "executor"
+        )
+        self.assertEqual(
+            (mechanical["MODEL_CLASS"], mechanical["RESOLUTION_STATUS"]), ("economy", "FALLBACK")
+        )
         td3, unavailable = self.project()
         self.addCleanup(td3.cleanup)
         unavailable_id = self.init(unavailable)
@@ -3654,12 +3702,13 @@ class OrdinaryLifecycleTests(unittest.TestCase):
         blocked_runtime.write_text(
             json.dumps(
                 {
+                    "dispatch_protocol": 1,
                     "explicit_model_effort": True,
                     "generic_available": True,
                     "models": [
                         {
-                            "id": "bounded-test",
-                            "capabilities": ["bounded"],
+                            "id": "work-model",
+                            "capabilities": ["standard"],
                             "efforts": ["medium"],
                             "priority": 1,
                         }
@@ -3707,11 +3756,12 @@ class OrdinaryLifecycleTests(unittest.TestCase):
         runtime.write_text(
             json.dumps(
                 {
+                    "dispatch_protocol": 1,
                     "explicit_model_effort": True,
                     "generic_available": True,
                     "models": [
                         {
-                            "id": "strong-test",
+                            "id": "review-model",
                             "capabilities": ["strong"],
                             "efforts": ["medium"],
                             "priority": 1,

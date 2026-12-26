@@ -27,9 +27,9 @@ For a self-contained `<slug>.md`, skip cross-file checks 1–10. Check 12 applie
 
 ## Delegation
 
-If delegating, use a bounded research agent. Comparing claims along specific dimensions is structured work, but it requires more than a string search. Tell the agent exactly what to compare to obtain a specific result.
+If delegating, use at least `standard` for semantic comparisons. Comparing claims along specific dimensions is structured work, but it requires more than a string search. Tell the agent exactly what to compare to obtain a specific result.
 
-Use a bounded Codex role with the named brief and configured role model; record the actual role and result.
+Use a bounded Codex role with the named brief and explicit model and effort selected under the [cost policy](../../../docs/cost-policy.md); record the actual role and result.
 
 ## What to compare
 

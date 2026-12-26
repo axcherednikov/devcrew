@@ -68,6 +68,7 @@ class EdgeCases(unittest.TestCase):
     def test_verify_requires_complete_well_formed_evidence(self):
         project = self.initialized()
         _, record, original = self.record(project)
+        original_bytes = record.read_bytes()
         changes = [
             ("missing-before", lambda d: d.pop("worktree_fingerprint_before")),
             (
@@ -93,7 +94,7 @@ class EdgeCases(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertNotIn("Traceback", result.stderr)
                 self.assertFalse(json.loads(result.stderr)["ok"])
-        record.write_text(json.dumps(original))
+        record.write_bytes(original_bytes)
         self.assertEqual(self.run_cli("verify-check", "--record", record).returncode, 0)
 
     def test_mutating_check_preserves_before_and_after_evidence(self):

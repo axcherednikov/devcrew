@@ -66,3 +66,5 @@ For a mistaken reviewer, `phase review-reconsider --continuation FILE` preserves
 the failed report and candidate, and returns to formal independent review of the
 same SHA. It cannot accept a FAIL or bypass PASS, receipt or verification gates.
 Repeating the same tree and check results does not authorize another attempt.
+
+The runtime bounds unattended correction starts at eight per ordinary task or formal phase. Log noise, new route IDs and renamed findings cannot extend this budget. Reaching it returns a technical blocker with history; it does not request ceremonial approval.

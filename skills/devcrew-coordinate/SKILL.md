@@ -7,6 +7,8 @@ description: "Coordinate multiple existing Codex tasks. Track their queue, depen
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 For the explicitly approved visible-chat continuation of a full brief, also follow [supervised execution](../devcrew-brief/references/supervised-execution.md). It authorizes exactly one child plus bounded in-scope follow-up under recorded human approval; it does not authorize other task creation or replace owning workflow gates.
 
 Apply the shared [task readiness rule](../devcrew-task/references/task-readiness.md) to each requested coordination outcome; do not create new tasks or approval gates from decomposition alone.

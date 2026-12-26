@@ -7,6 +7,8 @@ description: "Explore an existing connected project from the user perspective an
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 Apply the shared [task readiness rule](../devcrew-task/references/task-readiness.md) to bound the requested product investigation and its observable evidence.
 
 Use only when the user explicitly asks to understand an existing product, its users and flows, or when a workflow explicitly recommends refreshing stale product context. This is a read-only product discovery followed by a bounded write to the project's configured memory. It is not setup, feature design, architecture assessment, diagnosis, implementation, or review. Never run automatically after setup or for every task. Do not use this for greenfield projects without meaningful implementation or product materials: route product formation through `devcrew-brief` and owner decisions instead.
@@ -17,7 +19,7 @@ Read applicable `AGENTS.md`, `.codex/devcrew.json` if present, the configured co
 
 First establish that the project is an existing, initialized DevCrew target and has meaningful code or product materials. Inventory its actual routes/controllers/pages/API surfaces, domain models, authorization, analytics/flags/plans, and clearly identified product documents. Establish which lenses have substrate before choosing readers. For a small scope, inspect inline or use the minimum sufficient read-only researcher(s); do not create a fixed agent roster. For a broad monorepo scan or substantial fan-out, state the lenses, expected number of researchers, and scope, then wait for approval before that material cost. Ordinary bounded read-only inspection needs no approval ceremony.
 
-Default researchers to a bounded model at low/medium effort, bounded to specific lenses and paths, read-only, and returning evidence only. Stronger model/effort is allowed only for a concrete reason under shared cost policy. No model or high effort is mandatory because this is onboarding. Researcher reports are proposals: the coordinator checks conflicting evidence directly before writing.
+Default researchers to standard/medium, reserving economy/low for trivial lookups, bounded to specific lenses and paths, read-only, and returning evidence only. Stronger model/effort is allowed only for a concrete reason under shared cost policy. No model or high effort is mandatory because this is onboarding. Researcher reports are proposals: the coordinator checks conflicting evidence directly before writing.
 
 Use only applicable lenses:
 

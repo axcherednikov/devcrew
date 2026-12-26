@@ -7,6 +7,8 @@ description: Run bounded local QA sessions against isolated local web and HTTP A
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 Use this workflow when the user asks to run local product QA. Managed lifecycle
 commands own only processes they started and can still identify. Never stop a
 service merely because it answers a readiness URL. For a bounded run or replay
@@ -117,6 +119,26 @@ Unexpected status or field values produce `FAIL`; connection failures produce
 saved evidence as a report; `list` and `report` are read-only and make no HTTP
 requests.
 
+For phase acceptance, follow only the selected criterion's actions through
+the real product interface and compare the observed state with its recorded
+expectation. Use the saved API or web QA report that matches the interface
+under test. Report `PASS` when the observation meets the expectation; report
+`FAIL` with the exact failing step, expected result, and actual observation
+when it does not; use `unverified` with the concrete reason when evidence is
+missing. The write method and state shape come from the product and criterion;
+this workflow does not require POST, an object ID, or a full-text comparison
+in every scenario. Include a process restart and any post-restart navigation
+only when the selected criterion calls for them. One current run on the final
+implementation is the ordinary phase path.
+
+The synthetic DraftBox demonstration has a specific persistence contract: use
+real POST saves of unique text, restart the application, reopen the same ID,
+and compare the complete text. Keep separate QA run IDs for broken and
+corrected restoration using the same expectation. API GET reports provide the
+readback evidence; companion save and environment lifecycle observations
+confirm the POST and process restart. Do not generalize these DraftBox details
+to other scenarios.
+
 Results and digests are stored under the configured `checks/qa/` directory;
 immutable profile and scenario snapshots are stored under configured
 `tasks/qa/`. JSON is the data source and Markdown is its readable projection.
@@ -150,10 +172,11 @@ python3 scripts/devcrew.py qa web-start --project . --scenario /path/to/web.json
    definitions. The token is the unique label for this attempt.
 4. In the browser, for every scenario and viewport, set the exact viewport size,
    take a before screenshot, perform the bounded flow, take an after screenshot,
-   and read the visible result and object ID. Actually inspect the images before
-   claiming a defect. Use the token as the record label, and note concrete
-   observations such as clipped text, overlapping controls, missing error
-   feedback, or a success message without a saved record.
+   and read the visible result. Record an object ID only when the selected
+   scenario or its expected result calls for one. Actually inspect the images
+   before claiming a defect. Use the token as the record label, and note
+   concrete observations such as clipped text, overlapping controls, missing
+   error feedback, or a success message without a saved record.
 5. Leave the environment `READY` and write the evidence manifest, then record it:
 
 ```sh
@@ -176,6 +199,27 @@ are visible as `BLOCKED`/`FAIL`; overall `PASS` also requires complete coverage
 and confirmed environment cleanup. Screenshots, observations, and backend
 readbacks are stored under the configured `checks/qa-web/`; reports and lists
 re-verify the saved artifacts.
+
+### Web QA when the selected criterion includes a restart
+
+A web run's report and backend readback remain bound to the environment run ID
+and base URL saved with that attempt. A report from a stopped environment is
+historical evidence for that attempt; it does not prove behavior on a later
+process. Preserve observations by completing `web-record` while the source
+environment is `READY`, then keep its web run ID, environment run ID, and
+confirmed cleanup result. Start a new managed environment against the same
+product state and retain its distinct environment run ID and readiness result.
+When the selected scenario can be replayed without adding steps or invalidating
+its expected result, use `web-replay-start` with the source web run ID, new
+environment run ID, and its recorded base URL. Record a fresh web run and
+report on that new `READY` environment; keep both web run IDs and both
+environment run IDs together as evidence for the same selected criterion.
+The replay must still follow its normal action, token, readback, and cleanup
+contract. Do not use the stopped source report as evidence for the new process.
+If the current web workflow cannot preserve the requested actions and expected
+result across the two environments, including its `e2e` readback requirements,
+report `unverified` with that specific limitation instead of claiming
+`PASS`.
 
 ## Find and replay a saved run
 

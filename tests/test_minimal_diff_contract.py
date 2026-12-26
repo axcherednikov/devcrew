@@ -83,17 +83,20 @@ class MinimalDiffContract(unittest.TestCase):
 
     def test_cost_policy_keeps_dynamic_routing_and_context_minimal(self):
         cost = (ROOT / "docs/cost-policy.md").read_text()
-        self.assertIn("NORMAL / COMPLEX AGENT EXECUTION executor | bounded / medium |", cost)
-        self.assertIn("Explicit mechanical bounded executor | bounded / low |", cost)
-        self.assertIn("never escalate executor capability", cost)
-        self.assertIn("If the required capability or effort is unavailable", cost)
+        self.assertIn(
+            "NORMAL executor | standard / medium",
+            cost,
+        )
+        self.assertIn("Explicit low-risk MECHANICAL executor | economy / low", cost)
+        self.assertIn("COMPLEX executor | strong / high", cost)
+        self.assertIn("Luna is restricted to trivial work", cost)
         self.assertIn("not the run history, full brief", cost)
 
-    def test_shared_routing_guidance_has_no_strong_executor_escalation(self):
+    def test_shared_routing_guidance_requires_evidenced_executor_escalation(self):
         routing = (ROOT / "skills/devcrew-task/references/model-routing.md").read_text()
         autopilot = AUTOPILOT.read_text()
         for content in (routing, autopilot):
-            self.assertIn("bounded capability at medium", content)
+            self.assertIn("`executor_escalation`", content)
             self.assertIn("TASK_TOO_LARGE", content)
             self.assertIn("PLAN_INSUFFICIENT", content)
             self.assertIn("LOCAL_IMPLEMENTATION_DIFFICULTY", content)

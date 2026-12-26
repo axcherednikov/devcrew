@@ -38,10 +38,14 @@ The brief defines the **contract and scope**. Follow project conventions when ch
 - **Return to the brief author before proceeding.** Ask before expanding scope (e.g. adding bulk operations), implementing excluded work, dropping an acceptance criterion, changing the agreed contract (for example, output format, public signature or interaction), or adding dependencies beyond those specified.
 - **Unanticipated in-scope improvements.** If you find a better approach that respects the brief but was not explicitly considered, implement it and record the deviation and rationale. The brief author uses this in the retrospective.
 
+## Verification
+
+Run the planned targeted and mandatory checks. On LOCAL_FIX rerun failed and related checks. Explain extensions, repeats and any full local run. Share two workers across agents unless the user specifies another budget. Serialize heavy checks through the Execution Controller. Run checks without an extra confirmation. Report full regression status in existing CI and any coverage gaps. A blocked mandatory check prevents completion.
+
 ## Definition of done
 
 1. Explicitly check each acceptance criterion in `<task-NNN.md>`.
-2. Run the checks from plan.md: `<lint / build / test / e2e commands>`. Confirm the results.
+2. Attach the results of the targeted and mandatory checks from plan.md.
 3. Complete `template-implementation-report.md` and save it as `<task directory>/report.md`. The report is required to hand over completed work and improve future briefs.
 
 ---

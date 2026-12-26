@@ -61,10 +61,13 @@ class AutopilotContract(unittest.TestCase):
         self.assertIn("explicit `model` and `reasoning_effort`", self.text)
         self.assertIn("exact role contract", self.text)
         self.assertIn(
-            "Risk, task size, retries and repeated failures never escalate executor capability",
+            "Risk and retries alone never promote the executor",
             self.text,
         )
-        self.assertIn("bounded capability at medium for NORMAL/COMPLEX work", self.text)
+        self.assertIn(
+            "standard/medium for ordinary implementation and strong/high for complex work",
+            self.text,
+        )
         self.assertIn("SYSTEMIC_REPLAN routes back to planner", self.text)
         self.assertNotIn("preserve role defaults and report the limitation", self.text)
 
@@ -83,6 +86,102 @@ class AutopilotContract(unittest.TestCase):
         self.assertIn(
             "A PASS on the unchanged captured HEAD and fingerprint remains valid", self.text
         )
+
+    def test_phase_coverage_runs_after_freeze_and_before_ready_selection(self):
+        freeze = self.text.index("## Freeze the run boundary")
+        coverage = self.text.index("phase-coverage --input FILE")
+        ready = self.text.index("## Compute READY and choose one task")
+        self.assertLess(freeze, coverage)
+        self.assertLess(coverage, ready)
+        self.assertIn("On `BLOCKED`", self.text[coverage:ready])
+        runtime_contract = (ROOT / "docs" / "runtime-contract.md").read_text()
+        self.assertIn("the coordinator must run the public,", runtime_contract)
+
+    def test_phase_acceptance_follows_the_selected_scenario_across_interfaces(self):
+        def normalized(path):
+            return " ".join(path.read_text().split())
+
+        close = self.text.index("### User-visible phase acceptance")
+        final_gate = self.text.index("Prepare task/card/index completion updates", close)
+        autopilot = " ".join(self.text[close:final_gate].split())
+        qa = normalized(ROOT / "skills" / "devcrew-qa" / "SKILL.md")
+        web_qa = normalized(ROOT / "skills" / "devcrew-qa" / "references" / "exploratory-run.md")
+        runtime = normalized(ROOT / "docs" / "runtime-contract.md")
+        acceptance = runtime[runtime.index("## User-visible phase close evidence") :]
+        acceptance = acceptance[: acceptance.index("## Autopilot phase coverage")]
+
+        for contract, requirements in (
+            (
+                autopilot,
+                (
+                    "confirmed brief",
+                    "carry out only the recorded actions through the real product interface",
+                    "saved API or web QA report appropriate to the interface",
+                    "Report `PASS` when observations meet the expectation",
+                    "FAIL` with the exact failing step, expected result, and observation",
+                    "Include a process restart and any post-restart navigation only when they are explicit",
+                    "link each QA report to the environment lifecycle it observes",
+                    "report `unverified` with the concrete limitation",
+                    "unverified",
+                    "synthetic DraftBox demonstration",
+                    "two separate attempts",
+                ),
+            ),
+            (
+                qa,
+                (
+                    "follow only the selected criterion's actions through the real product interface",
+                    "saved API or web QA report that matches the interface under test",
+                    "does not require POST, an object ID, or a full-text comparison in every scenario",
+                    "Report `PASS` when the observation meets the expectation",
+                    "FAIL` with the exact failing step, expected result, and actual observation",
+                    "Include a process restart and any post-restart navigation only when the selected criterion calls for them",
+                    "synthetic DraftBox demonstration",
+                    "real POST saves of unique text",
+                    "compare the complete text",
+                ),
+            ),
+            (
+                web_qa,
+                (
+                    "perform only the selected criterion's actions through the product UI",
+                    "Preserve the saved web report",
+                    "normal web e2e readback contract still applies",
+                    "any object identifier the selected scenario expects",
+                    "Do not require a separate API report, POST, full-text check, or restart or reopening when they are absent from the criterion",
+                    "preserve the first attempt's observations with `web-record` while its environment is `READY`",
+                    "web-record` while its environment is `READY`",
+                    "source web run ID, environment run ID, and confirmed cleanup result",
+                    "use it with the source web run ID and new environment run ID",
+                    "Include both web run IDs and both environment run IDs as evidence",
+                    "A stopped source report is historical and cannot prove behavior on the new process",
+                    "replay must satisfy its existing `e2e` readback and cleanup contract",
+                    "flow cannot be linked across the environments",
+                    "unverified",
+                    "broken/fixed pair with same-ID full-text comparison is specific to the synthetic DraftBox demonstration",
+                ),
+            ),
+            (
+                acceptance,
+                (
+                    "one end-to-end criterion from the confirmed brief",
+                    "performs only those actions through the real product interface",
+                    "saved API or web QA report appropriate to that interface",
+                    "Report `PASS` when observed results meet the expectation",
+                    "FAIL` with the exact failing step, expected result, and observation",
+                    "Do not add a write method, object identifier, persistence check",
+                    "Only include a process restart and restored-state check when they are explicit",
+                    "require post-restart navigation only if it is also specified",
+                    "link each QA report to the environment lifecycle it observes",
+                    "report `unverified` with the concrete limitation",
+                    "synthetic DraftBox demonstration",
+                    "two separate run IDs",
+                ),
+            ),
+        ):
+            for requirement in requirements:
+                with self.subTest(requirement=requirement):
+                    self.assertIn(requirement, contract)
 
 
 if __name__ == "__main__":

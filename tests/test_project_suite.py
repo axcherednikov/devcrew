@@ -14,7 +14,7 @@ import unittest
 
 import devcrew_phase
 import test_phase_review_lifecycle as lifecycle
-from devcrew_test_helpers import run_check
+from devcrew_test_helpers import fixture_cli, run_check
 
 
 class ProjectSuiteTests(unittest.TestCase):
@@ -81,12 +81,14 @@ class ProjectSuiteTests(unittest.TestCase):
                     cli = subprocess.run(
                         [
                             sys.executable,
-                            str(lifecycle.ROOT / "scripts/devcrew.py"),
+                            *fixture_cli(),
                             "run-check",
                             "--project",
                             str(project),
                             "--name",
                             "parity",
+                            "--reason",
+                            "Compare CLI and API execution",
                             "--",
                             *command,
                         ],

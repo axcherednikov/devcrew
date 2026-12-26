@@ -15,6 +15,7 @@ For each task record:
 - Native host and thread ID, exact returned title, project ID and resolved checkout path.
 - Expected deliverable, dependencies, assigned scope and acceptance criteria.
 - Observed native status and separate acceptance status: queued, running, needs-fix, awaiting-review, accepted or blocked. Record when each observation was made.
+- Impact and test selectors, coverage rationale, required local gates, CI status, shared worker limit and override expiry, heavy check owner and queue. Reconcile active runs and valid receipts before resuming.
 - Active writer and shared resource names plus common lock directory. Writers in different paths that resolve to the same checkout still conflict.
 - Latest cursor, last request identifier, request text/artifact link, expected reply and observed reply reference.
 - Delivered revision/fingerprint, integration revision, actual execution records, review report and covered scope; missing evidence stays explicitly missing.

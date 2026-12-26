@@ -11,6 +11,7 @@ import devcrew_phase
 import devcrew_worktree
 import test_devcrew
 import test_phase_candidate_commit
+from devcrew_test_helpers import fixture_cli
 
 
 class RequiredWaveChecks(unittest.TestCase):
@@ -134,7 +135,7 @@ class RequiredWaveChecks(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable,
-                str(test_devcrew.CLI),
+                *fixture_cli(),
                 "run-check",
                 "--project",
                 str(self.root),
@@ -166,7 +167,7 @@ class RequiredWaveChecks(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable,
-                str(test_devcrew.CLI),
+                *fixture_cli(),
                 "run-check",
                 "--project",
                 str(self.root),
@@ -372,7 +373,7 @@ class RequiredPhaseChecks(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable,
-                str(test_devcrew.CLI),
+                *fixture_cli(),
                 "run-check",
                 "--project",
                 str(f.host),

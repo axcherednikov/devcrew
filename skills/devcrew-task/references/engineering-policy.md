@@ -4,6 +4,8 @@ This is the shared policy for direct execution, delegated slices, coordination/a
 
 For the single shared readiness rule—including proportional investigation, task boundaries, uncertainty classes, decomposition and source-format routing—follow [task readiness](task-readiness.md). The selected owning workflow performs the research; this policy supplies implementation constraints and does not add an intake gate.
 
+Follow the [Targeted Testing & Resource Policy](targeted-testing.md) for all checks. Broader verification below means justified targeted expansion. Run required checks autonomously and document the reason for a full local suite.
+
 ## Stop recursive work
 
 Apply the mandatory [loop guard](loop-guard.md) before each corrective pass or

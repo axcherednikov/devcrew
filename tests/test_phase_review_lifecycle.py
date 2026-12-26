@@ -8,6 +8,8 @@ import unittest
 import uuid
 from unittest import mock
 
+from devcrew_test_helpers import fixture_cli, fixture_coverage
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import devcrew_capacity
@@ -41,11 +43,16 @@ def issue_planner_receipt(project, task_id, base_sha, message, agent_id):
         source_path.unlink()
     runtime = {
         "models": [
-            {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]},
-            {"id": "strong-test", "capabilities": ["strong"], "efforts": ["low", "medium", "high"]},
+            {"id": "work-model", "capabilities": ["standard"], "efforts": ["low", "medium"]},
+            {
+                "id": "review-model",
+                "capabilities": ["strong"],
+                "efforts": ["low", "medium", "high"],
+            },
         ],
         "roles": {},
         "generic_available": True,
+        "dispatch_protocol": 1,
         "explicit_model_effort": True,
     }
     issued = devcrew_dispatch.issue_route(
@@ -82,6 +89,11 @@ def issue_planner_receipt(project, task_id, base_sha, message, agent_id):
             "SPAWN_PAYLOAD_SHA256": issued["SPAWN_PAYLOAD_SHA256"],
         },
     )
+
+
+def cover_phase(phase):
+    binding = phase["verification_bindings"][0]
+    binding["coverage"] = fixture_coverage(phase["owned_scope"], binding["argv"])
 
 
 class PhaseReviewLifecycleTests(unittest.TestCase):
@@ -215,6 +227,7 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         run_check_override=None,
         binding_overrides=None,
         executor_receipt_override=None,
+        extra_checks=(),
     ):
         phase = next(p for p in self.manifest["phases"] if p["phase_id"] == phase_id)
         if phase["status"] == "PLANNED":
@@ -236,13 +249,14 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         owned_file = phase["owned_scope"][0]
         (self.task / owned_file).write_text(candidate_text or f"{phase_id} candidate\n")
         records = []
-        for binding in phase["verification_bindings"]:
+        for binding in [*phase["verification_bindings"], *extra_checks]:
             check_path, check_payload = run_check_api(
                 self.host,
                 execution_root=self.task,
                 task_id="T01",
                 name="preflight",
                 command=binding["argv"],
+                coverage=phase["verification_bindings"][0].get("coverage"),
             )
             if check_payload["status"] != "passed":
                 raise AssertionError(check_payload)
@@ -275,10 +289,10 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         bindings = pathlib.Path(self.temp.name) / "bindings.json"
         binding_items = []
         for binding in phase["verification_bindings"]:
-            index, verification, argv = binding["index"], binding["verification"], binding["argv"]
+            verification, argv = binding["verification"], binding["argv"]
             if binding_overrides and verification in binding_overrides:
                 argv = binding_overrides[verification]
-            binding_items.append({"index": index, "verification": verification, "argv": argv})
+            binding_items.append({**binding, "argv": argv})
         bindings.write_text(json.dumps(binding_items))
 
         self.last_candidate_commands = []
@@ -290,7 +304,7 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
             result = subprocess.run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts/devcrew.py"),
+                    *fixture_cli(),
                     "run-check",
                     "--project",
                     str(self.host),
@@ -300,6 +314,7 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
                     "T01",
                     "--name",
                     "candidate",
+                    *self.coverage_args(phase),
                     "--",
                     *argv,
                 ],
@@ -349,6 +364,82 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         ]
         self.manifest = devcrew_phase.save_manifest(self.path, self.manifest, self.receipt)
 
+    def test_repair_selects_only_affected_supplements_and_keeps_mandatory_gate(self):
+        phase = self.manifest["phases"][0]
+        mandatory = [sys.executable, "-c", "print('mandatory')"]
+        plan = fixture_coverage(["one.txt"], mandatory)
+        plan["dependencies"] = ["two.txt"]
+        additional = [
+            {
+                "argv": [sys.executable, "-c", f"print({path!r})"],
+                "kind": "additional",
+                "expected": "consumer regression passes",
+                "paths": [path],
+            }
+            for path in ("one.txt", "two.txt")
+        ]
+        plan["checks"].extend(additional)
+        phase["verification_bindings"][0].update(argv=mandatory, coverage=plan)
+        self.manifest = devcrew_phase.save_manifest(self.path, self.manifest, self.receipt)
+        self.enter_local_fix_with_history("mapped", extra_checks=additional)
+        (self.task / "one.txt").write_text("repair one only")
+        selected = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(ROOT / "scripts/devcrew.py"),
+                "check-plan",
+                "--project",
+                str(self.host),
+                "--lifecycle",
+                "phase",
+                "--task-id",
+                "T01",
+            ],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        self.assertEqual(json.loads(selected.stdout)["checks"], plan["checks"][:2])
+        # A later success on an unrelated temporary tree cannot establish B.
+        (self.task / "two.txt").write_text("foreign temporary state")
+        run_check_api(
+            self.host,
+            execution_root=self.task,
+            task_id="T01",
+            name="foreign",
+            command=additional[1]["argv"],
+            coverage=plan,
+        )
+        (self.task / "two.txt").write_text("base\n")
+        refreshed = subprocess.run(selected.args, text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(refreshed.stdout)["checks"], plan["checks"])
+        candidate = self.make_candidate(candidate_text="repair one only", extra_checks=additional)
+        self.assertEqual(self.last_candidate_commands, [mandatory])
+        self.assertEqual(len(candidate["evidence"]), 1)
+
+    def test_local_fix_runs_only_the_planned_regression_without_full_discovery(self):
+        phase = self.manifest["phases"][0]
+        argv = [
+            "python3",
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tests",
+            "-p",
+            "test_fixture_gate.py",
+        ]
+        phase["verification_bindings"][0]["argv"] = argv
+        self.manifest = devcrew_phase.save_manifest(self.path, self.manifest, self.receipt)
+        self.enter_local_fix_with_history("targeted-regression")
+        candidate = self.make_candidate(candidate_text="replacement after targeted fix\n")
+        self.assertEqual(self.last_candidate_commands, [argv])
+        self.assertEqual(len(candidate["evidence"]), 1)
+
+    # These synthetic project contracts explicitly require a full suite.
+    # Targeted repair must never bypass an already frozen mandatory check.
     def test_local_fix_candidate_runs_full_suite_and_all_bindings(self):
         self.require_full_suite_and_targeted_checks()
         self.enter_local_fix_with_history("full-suite-required")
@@ -473,10 +564,15 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         phase = next(p for p in self.manifest["phases"] if p["phase_id"] == phase_id)
         runtime = {
             "models": [
-                {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]}
+                {
+                    "id": "work-model",
+                    "capabilities": ["standard"],
+                    "efforts": ["low", "medium"],
+                }
             ],
             "roles": {"executor-agent": {"available": True, "supports_overrides": True}},
             "generic_available": True,
+            "dispatch_protocol": 1,
             "explicit_model_effort": True,
         }
         selection = devcrew_cost.route("executor", runtime=runtime)
@@ -524,10 +620,15 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         )
         runtime = {
             "models": [
-                {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]}
+                {
+                    "id": "work-model",
+                    "capabilities": ["standard"],
+                    "efforts": ["low", "medium"],
+                }
             ],
             "roles": {"executor-agent": {"available": True, "supports_overrides": True}},
             "generic_available": True,
+            "dispatch_protocol": 1,
             "explicit_model_effort": True,
         }
         prepared = devcrew_context.routed_task_spawn(
@@ -554,13 +655,14 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
             runtime={
                 "models": [
                     {
-                        "id": "strong-test",
+                        "id": "review-model",
                         "capabilities": ["strong"],
                         "efforts": ["low", "medium", "high"],
                     }
                 ],
                 "roles": {"reviewer-agent": {"available": True, "supports_overrides": True}},
                 "generic_available": True,
+                "dispatch_protocol": 1,
                 "explicit_model_effort": True,
             },
         )
@@ -573,13 +675,14 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
             runtime={
                 "models": [
                     {
-                        "id": "strong-test",
+                        "id": "review-model",
                         "capabilities": ["strong"],
                         "efforts": ["low", "medium", "high"],
                     }
                 ],
                 "roles": {"reviewer-agent": {"available": True, "supports_overrides": True}},
                 "generic_available": True,
+                "dispatch_protocol": 1,
                 "explicit_model_effort": True,
             },
             selection=selection,
@@ -656,11 +759,22 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         self.receipt = devcrew_worktree.resolve(self.host, "T01")
         self.manifest = devcrew_phase.load_for_resume(self.path, self.receipt)
 
+    def coverage_args(self, phase):
+        plan = phase["verification_bindings"][0].get("coverage")
+        if not plan:
+            return []
+        file = pathlib.Path(self.temp.name) / "coverage.json"
+        file.write_text(json.dumps(plan))
+        return ["--coverage", str(file)]
+
     def run_full_suite_record(self, name):
+        phase = next(
+            p for p in self.manifest["phases"] if p["phase_id"] == self.manifest["current_phase_id"]
+        )
         result = subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "scripts/devcrew.py"),
+                *fixture_cli(),
                 "run-check",
                 "--project",
                 str(self.host),
@@ -670,6 +784,7 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
                 "T01",
                 "--name",
                 name,
+                *self.coverage_args(phase),
                 "--",
                 "python3",
                 "-B",
@@ -754,8 +869,10 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
                     )
         return candidate
 
-    def enter_local_fix_with_history(self, label):
-        rejected = self.make_candidate(candidate_text=f"rejected {label}\n")
+    def enter_local_fix_with_history(self, label, extra_checks=()):
+        rejected = self.make_candidate(
+            candidate_text=f"rejected {label}\n", extra_checks=extra_checks
+        )
         devcrew_phase.begin_review(
             self.path, self.manifest, self.receipt, self.host, self.task, "P1", self.verifier
         )
@@ -1371,13 +1488,14 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
             runtime={
                 "models": [
                     {
-                        "id": "bounded-test",
-                        "capabilities": ["bounded"],
+                        "id": "work-model",
+                        "capabilities": ["standard"],
                         "efforts": ["low", "medium"],
                     }
                 ],
                 "roles": {"executor-agent": {"available": True, "supports_overrides": True}},
                 "generic_available": True,
+                "dispatch_protocol": 1,
                 "explicit_model_effort": True,
             },
         )
@@ -1388,13 +1506,14 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
             {
                 "models": [
                     {
-                        "id": "bounded-test",
-                        "capabilities": ["bounded"],
+                        "id": "work-model",
+                        "capabilities": ["standard"],
                         "efforts": ["low", "medium"],
                     }
                 ],
                 "roles": {"executor-agent": {"available": True, "supports_overrides": True}},
                 "generic_available": True,
+                "dispatch_protocol": 1,
                 "explicit_model_effort": True,
             },
             task_id="T01",
@@ -1887,6 +2006,10 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         next_target = devcrew_phase.review_target(self.manifest, "P1")
         self.assertEqual(next_target["BASE_SHA"], self.base)
         self.assertEqual(next_target["TARGET_SHA"], replacement["sha"])
+        self.assertEqual(
+            next_target["PRIOR_REVIEWS"],
+            [{"TARGET_SHA": rejected["sha"], "FINDINGS": findings, "ADVISORIES": []}],
+        )
         passed = {
             key: next_target[key] for key in ("TASK_ID", "PHASE_ID", "BASE_SHA", "TARGET_SHA")
         }
@@ -1976,7 +2099,7 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         check = subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "scripts/devcrew.py"),
+                *fixture_cli(),
                 "run-check",
                 "--project",
                 str(self.host),
@@ -2315,8 +2438,8 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
                 "IMPLEMENTATION_COMPLEXITY": "NORMAL",
                 "REVIEW_COMPLEXITY": None,
                 "RISK": "low",
-                "MODEL_CLASS": "bounded",
-                "RESOLVED_MODEL": "bounded-test",
+                "MODEL_CLASS": "standard",
+                "RESOLVED_MODEL": "work-model",
                 "REASONING_EFFORT": "medium",
                 "SELECTION_REASON": "normal_implementation",
             },
@@ -2328,7 +2451,12 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
             "models": [
                 {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]},
                 {
-                    "id": "strong-test",
+                    "id": "work-model",
+                    "capabilities": ["standard"],
+                    "efforts": ["low", "medium"],
+                },
+                {
+                    "id": "review-model",
                     "capabilities": ["strong"],
                     "efforts": ["low", "medium", "high"],
                 },
@@ -2338,6 +2466,7 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
                 for name in ("executor-agent", "reviewer-agent")
             },
             "generic_available": True,
+            "dispatch_protocol": 1,
             "explicit_model_effort": True,
         }
         if role == "executor":
@@ -2749,6 +2878,7 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         ):
             phase.pop(field, None)
         phase["status"] = "PLANNED"
+        cover_phase(phase)
         phase["goal"] = "Implement the corrected health endpoint contract"
         phase["main_scenario"] = "GET /health returns the corrected health response."
         phase["acceptance"] = ["Correct health response is returned"]
@@ -2894,6 +3024,8 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         proposed["semantic_contract"] = {"capabilities": ["checkout"]}
         proposed["phases"] = [proposed["phases"][0]]
         proposed["schema_version"] = 2
+        phase = proposed["phases"][0]
+        cover_phase(phase)
         devcrew_phase.pin_verification(proposed["phases"][0])
         intent, assessment = self._v2_intent(proposed, explicit_obligation=True)
         intent["planning_assessment"] = {"status": "NOT_ASSESSED", "assessment": None}
@@ -3621,7 +3753,7 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         progress_check = subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "scripts/devcrew.py"),
+                *fixture_cli(),
                 "run-check",
                 "--project",
                 str(self.host),
@@ -4260,7 +4392,7 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         distinct_check = subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "scripts/devcrew.py"),
+                *fixture_cli(),
                 "run-check",
                 "--project",
                 str(self.host),
@@ -4483,6 +4615,7 @@ class PhaseReviewLifecycleTests(unittest.TestCase):
         ):
             p2.pop(field, None)
         p2["status"] = "PLANNED"
+        cover_phase(p2)
         p2["goal"] = "Implement the replacement P2 contract"
         p2["acceptance"] = ["Replacement P2 behavior is correct"]
         replacement["phases"][0] = json.loads(json.dumps(accepted_p1))

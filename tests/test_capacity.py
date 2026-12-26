@@ -107,7 +107,12 @@ class CapacityBackpressure(unittest.TestCase):
             "models": [
                 {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]},
                 {
-                    "id": "strong-test",
+                    "id": "work-model",
+                    "capabilities": ["standard"],
+                    "efforts": ["low", "medium"],
+                },
+                {
+                    "id": "review-model",
                     "capabilities": ["strong"],
                     "efforts": ["low", "medium", "high"],
                 },
@@ -117,6 +122,7 @@ class CapacityBackpressure(unittest.TestCase):
                 for name in ("executor-agent", "reviewer-agent", "decision-agent")
             },
             "generic_available": True,
+            "dispatch_protocol": 1,
             "explicit_model_effort": True,
         }
         if role == "planner":
@@ -205,8 +211,8 @@ class CapacityBackpressure(unittest.TestCase):
                 "IMPLEMENTATION_COMPLEXITY": "NORMAL",
                 "REVIEW_COMPLEXITY": None,
                 "RISK": "low",
-                "MODEL_CLASS": "bounded",
-                "RESOLVED_MODEL": "strong-test",
+                "MODEL_CLASS": "standard",
+                "RESOLVED_MODEL": "review-model",
                 "REASONING_EFFORT": "medium",
                 "SELECTION_REASON": "normal_implementation",
             },
@@ -515,7 +521,7 @@ class CapacityBackpressure(unittest.TestCase):
             "HOST_PROJECT_ROOT": str(self.project.resolve()),
             "TASK_WORKTREE_ROOT": None,
             "CURRENT_STAGE": "PLANNER_DISPATCH",
-            "RESOLVED_MODEL": "strong-test",
+            "RESOLVED_MODEL": "review-model",
             "REASONING_EFFORT": "medium",
             "ATTEMPT_NUMBER": 1,
             "RUNTIME_ERROR": capacity.CAPACITY_ERROR,
@@ -755,17 +761,40 @@ class CapacityBackpressure(unittest.TestCase):
         self.assertEqual(payload["ATTEMPT_NUMBER"], 2)
         self.assertEqual(payload["PREPARED"], self.report(role="reviewer")["PREPARED"])
 
-    def test_manual_resume_rejects_model_substitution_without_writes(self):
+    def test_saved_legacy_executor_must_be_rerouted_before_launch_or_resume(self):
+        route = self.prepared_route("executor")["route"]
+        capacity.validate_saved_route(route)
+        for changes in (
+            {"MODEL_CLASS": "bounded"},
+            {"RESOLVED_MODEL": "next-luna"},
+            {"REASONING_EFFORT": "low"},
+        ):
+            with (
+                self.subTest(changes=changes),
+                self.assertRaisesRegex(ValueError, "saved executor"),
+            ):
+                capacity.validate_saved_route(route | changes)
+
+    def test_manual_resume_rejects_old_normal_review_effort(self):
+        capacity.report(str(self.project), self.report(role="reviewer"))
+        path = self.project / ".codex/sessions" / f"agent-capacity-{self.task_id}.json"
+        saved = json.loads(path.read_text())
+        saved["PREPARED"]["route"]["REASONING_EFFORT"] = "medium"
+        path.write_text(json.dumps(saved))
+        with self.assertRaisesRegex(ValueError, "saved reviewer effort"):
+            capacity.resume(str(self.project), self.task_id, host_initiated=True)
+
+    def test_manual_resume_rejects_changed_reviewer_model_without_writes(self):
         capacity.report(str(self.project), self.report(role="reviewer"))
         path = self.project / ".codex/sessions" / f"agent-capacity-{self.task_id}.json"
         original = path.read_text()
-        for model in ("another-qualified-reviewer", "bounded-test"):
+        for model in ("gpt-6-luna", "another-strong-model"):
             with self.subTest(model=model):
                 corrupted = json.loads(original)
                 corrupted["PREPARED"]["route"]["RESOLVED_MODEL"] = model
                 path.write_text(json.dumps(corrupted))
                 before = path.read_bytes()
-                with self.assertRaisesRegex(ValueError, "INVALID_DISPATCH_ROUTE"):
+                with self.assertRaisesRegex(ValueError, "saved reviewer model"):
                     capacity.resume(str(self.project), self.task_id, host_initiated=True)
                 self.assertEqual(path.read_bytes(), before)
 

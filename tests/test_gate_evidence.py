@@ -559,6 +559,7 @@ class GateEvidence(unittest.TestCase):
         project = self.initialized()
         _, record, payload = self.record(project)
         del payload["git_head_before"]
+        del payload["local_check"]  # Historical records predate the attempt index.
         record.write_text(json.dumps(payload))
         self.assertEqual(self.run_cli("verify-check", "--record", record).returncode, 0)
         rejected = self.wave(project, [[str(record)]])

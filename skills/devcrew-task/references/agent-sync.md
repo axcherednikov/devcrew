@@ -11,7 +11,7 @@ Only `model` and `model_reasoning_effort` are allowed local overrides. Unknown
 TOML fields also produce a conflict and are never silently removed.
 
 Sync preserves allowed overrides while updating proven managed fields. For
-example, executor-agent can retain a user-selected model and `high` effort while receiving new
+example, executor-agent can retain a local effort override while receiving new
 DevCrew instructions. Later local model/effort changes update the recorded
 overrides. Per-field baseline hashes keep inherited template defaults distinct
 from user overrides during future updates.

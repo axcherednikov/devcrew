@@ -6,7 +6,7 @@
 
 Install Git and Python 3.11+ on Linux, macOS, Windows 10+ or Windows Server 2016+. The CLI uses the standard library. On native Windows, the packaged hooks use the Python launcher (`py -3` in PATH) and a Codex host with Windows hook command support. Use a local NTFS workspace and user-private plugin data. Windows process management uses Job Objects. Run `codex plugin --help` to check marketplace support.
 
-For chat workflows you need a client with skills. For delegated work the host must be able to start separate agents with a model and effort that meet the [model policy](../cost-policy.md). Normal implementation needs a model qualified for bounded work at medium effort. Normal independent review needs strong capability at medium effort. Use the model identifiers and priorities supplied by the host. An incompatible pinned role needs a compatible generic agent with the same contract. Inline publication uses an authenticated `gh` for GitHub or `glab` for GitLab on the selected host. Browser QA requires a host browser tool that can reach the test service on loopback.
+For chat workflows you need a client with skills. For delegated work the host must be able to start separate agents with a model and effort that meet the [model policy](../cost-policy.md). Normal implementation uses `standard/medium`, complex implementation uses `strong/high`. Independent review uses `strong/high` except for routine reviews below high risk, which use `strong/medium`. The coordinator chooses an eligible model from the host inventory by expected total cost. An incompatible pinned role needs a compatible generic agent with the same contract. Inline publication uses an authenticated `gh` for GitHub or `glab` for GitLab on the selected host. Browser QA requires a host browser tool that can reach the test service on loopback.
 
 ## Install the plugin
 
@@ -31,6 +31,12 @@ For chat workflows you need a client with skills. For delegated work the host mu
 
 Keep the release directory in place while its marketplace is configured. To switch releases, remove the plugin and marketplace, then repeat the installation from the new unpacked release and open a fresh session. To uninstall, run `codex plugin remove devcrew@devcrew-community` followed by `codex plugin marketplace remove devcrew-community`. Target project documents, roles and saved checks are separate from the plugin installation.
 
+## Upgrade an existing project
+
+After installing 0.33.0, run `python3 -B scripts/devcrew.py sync --project /path/to/project` from the new release directory. On Windows use `py -3` in place of `python3`. Sync removes inherited model and effort settings and preserves explicit local overrides. Resolve any reported conflicts with edited role instructions. Open a fresh Codex session to load the new roles.
+
+For custom runtime snapshots, classify ordinary work as `standard`. A legacy `bounded` capability qualifies only for trivial, low-risk work. See the [runtime example](../cost-policy.md#runtime-snapshot-and-route-record).
+
 ## Try the CLI in a disposable project
 
 Run this from the plugin source directory. It creates a temporary Git repository, installs the project files, runs one command and verifies the resulting record:
@@ -40,7 +46,7 @@ demo=$(mktemp -d)
 git init -q "$demo"
 python3 -B scripts/devcrew.py init --project "$demo"
 python3 -B scripts/devcrew.py doctor --project "$demo"
-output=$(python3 -B scripts/devcrew.py run-check --project "$demo" --name smoke -- python3 -c 'print("smoke ok")')
+output=$(python3 -B scripts/devcrew.py run-check --project "$demo" --name smoke --reason "Verify CLI setup" -- python3 -c 'print("smoke ok")')
 record=$(printf '%s\n' "$output" | head -n 1)
 python3 -B scripts/devcrew.py verify-check --record "$record"
 ```
@@ -59,7 +65,7 @@ git init -q $demo
 py -3 -B scripts/devcrew.py init --project $demo
 py -3 -B scripts/devcrew.py doctor --project $demo
 $python = py -3 -c "import sys; print(sys.executable)"
-$result = py -3 -B scripts/devcrew.py run-check --project $demo --name smoke -- $python --version
+$result = py -3 -B scripts/devcrew.py run-check --project $demo --name smoke --reason "Verify CLI setup" -- $python --version
 py -3 -B scripts/devcrew.py verify-check --record $result[0]
 ```
 

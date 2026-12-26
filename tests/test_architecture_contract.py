@@ -97,11 +97,11 @@ class ArchitectureContract(unittest.TestCase):
             self.architecture,
         )
 
-    def test_shared_policies_and_bounded_models_cost_routing_are_referenced(self):
+    def test_shared_policies_and_cost_aware_cost_routing_are_referenced(self):
         self.assertIn("shared [cost policy]", self.architecture)
         self.assertIn("[engineering policy]", self.architecture)
-        self.assertIn("bounded/low", self.architecture)
-        self.assertIn("bounded/medium", self.architecture)
+        self.assertIn("economy/low", self.architecture)
+        self.assertIn("standard/medium", self.architecture)
         self.assertIn(
             "Escalate to a stronger model only for a concrete evidence-based reason",
             self.architecture,

@@ -34,13 +34,86 @@ Keep machine review reports and wave results under host checks state. In same-ro
 
 Both gates now require `--project`. Status-only review reports without `state`, and completed-wave results without `checks`, are rejected. Recheck the current tree rather than fabricating evidence for old reports. Old wave plans without ordered verification bindings and prior wave-zero approval fail closed. Newly generated execution records add `git_head_before`, `timeout_seconds`, `idle_timeout_seconds` and `environment_sha256`; completed-wave checks require this field. Existing version-1 execution records remain readable by `verify-check` without it. Re-run historical checks with the updated helper when migrating an unfinished wave plan that has no such records. `init` adds a missing `card.template.md` in the configured tasks directory while preserving existing templates and cards.
 
-## Execution evidence
+## Project initialization
 
 `init --language en|ru` selects the templates for newly created documents. The CLI defaults to English, preserves existing documents, and installs the same English agent roles in either mode.
 
 `init` records the selected project-state paths in `.codex/devcrew.json`. Projects default to `docs/context.md`, `.codex/tasks/`, `.codex/sessions/`, `memory/`, and `.codex/checks/`; path flags may select repository-native alternatives. The discovery order, configuration example, and safety rules are documented in [project state layout](project-state-layout.md).
 
-`run-check` executes the supplied argv directly with no shell and persists full output plus structured evidence: command, cwd, exit code, start and end timestamps, Git revision when available, before/after fingerprints, wall/idle timeouts, a SHA-256 digest of the actual inherited environment, and a log digest. The child receives the exact environment snapshot that was hashed; environment values are not persisted. The digest excludes only the exact `CODEX_TOOL_CALL_ID` key; its value still reaches the child and is never written to the receipt. Every other environment key and value remains part of the digest. It writes a unique log and atomically written JSON sidecar under the configured host checks directory; schema version 1 records status as `passed`, `failed`, `timeout`, or `error`. For split host/task execution, `--project HOST_PROJECT_ROOT --execution-root TASK_WORKTREE_ROOT --task-id TASK_ID` stores the receipt and log in host checks state while running the command and calculating its Git HEAD/fingerprints in the task worktree. Receipts include `host_project_root`, `execution_root`, `execution_head_sha`, and optional `task_id`; their existing `cwd` identifies the host receipt directory. Pass expected `--execution-root` and optional `--task-id` to `verify-check` and `reuse-check`; mismatches fail even if HEAD/fingerprint match. New and old schema-version-1 records without split-root fields continue to use `cwd` as their single root. `verify-check` rejects missing, failed, timed-out, inconsistent, stale, or nonzero records. It compares the current execution-tree fingerprint, including tracked and nonignored untracked files; configured host checks are excluded only when host and execution roots are the same. The record is local evidence, not a tamper-proof attestation against a process that can edit all files. A non-Git project reports that freshness uses the local fingerprint only.
+## Local check contract
+
+[Targeted Testing & Resource Policy](../skills/devcrew-task/references/targeted-testing.md) applies to all automated local verification. The planner supplies a coverage object in ordinary `COVERAGE` or the first phase binding's `coverage`. New formal contracts bind its exact contents in the verification digest. Keep existing verification text and ordered mandatory bindings. Use the same JSON object as `--coverage FILE` for direct, preflight, acceptance and flaky checks. Store files outside the execution fingerprint. For example:
+
+```json
+{
+  "impact": ["src/helper.py"],
+  "dependencies": ["src/api.py"],
+  "rationale": "The API consumes the changed field. The unit test covers the provider and the API regression checks the caller.",
+  "inputs": ["config.local.json", "dependencies.lock"],
+  "checks": [
+    {"kind":"required","paths":["src/helper.py"],"argv":["python3","-B","-m","unittest","tests.unit.Provider.test_result"],"expected":"returns the expected field"},
+    {"kind":"additional","paths":["src/helper.py","src/api.py"],"argv":["python3","-B","-m","unittest","tests.api.Reader.test_read"],"expected":"API still reads the field"}
+  ]
+}
+```
+
+Include all owned paths, affected consumers and effective input files including ignored configuration or lockfiles. Explain exclusions and the basis for an empty dependency list. A reviewer must independently verify completeness, test semantics, mandatory status and CI gaps. The runtime cannot discover undeclared inputs or prove causality. If external state is unknown, disclose the risk and require fresh authorized checks.
+
+After editing, `check-plan --project HOST --task-id ID --lifecycle ordinary|phase` returns the coverage object, observed repair delta and selected checks. Pass each selected argv to `run-check`. Initial closure requires all checks. LOCAL_FIX uses the rejected snapshot or commit and actual changed paths. Unmapped or empty deltas select the whole targeted plan. Missing, unsuccessful, damaged or input-stale supplemental results require verification. An unaffected additional check may be omitted at repair, never substituted as fresh evidence on a different tree. All mandatory phase bindings remain mandatory at closure, candidate creation and acceptance. Legacy records remain readable for historical verification. Replan old incomplete contracts before new execution.
+
+### Execution Controller
+
+All roles must use this controller for resource-intensive checks. Project discovery belongs to the planner. Inspect existing manifests, documentation, scripts, nested wrappers and CI definitions read-only. Do not execute a discovery script or change project settings to infer behavior. Record the evidence for the effective selector, worker configuration and input closure. No language plugin or framework adapter is required.
+
+For example, the following check uses an existing Make target. Pass the original argv after `--` in `run-check --coverage FILE`. The same contract works for package managers, scripts and native tools.
+
+```json
+{
+  "kind": "required",
+  "paths": ["src/auth", "tests/auth", "src/shared/session"],
+  "argv": ["make", "test-auth", "JOBS=2"],
+  "expected": "Authorization cases run and pass",
+  "inputs_complete": true,
+  "execution": {
+    "scope": "TARGETED",
+    "control": "CONFIGURED",
+    "selector": "test-auth",
+    "basis": "The target passes JOBS to the suite selected by tools/check.sh",
+    "config": ["Makefile", "tools/check.sh"],
+    "tools": ["sh"],
+    "limit_flag": "JOBS"
+  }
+}
+```
+
+- Project commands execute as direct argv with a resolved executable and no implicit shell. A successful exit proves completion only. Inspect actual test counts and failures. The CLI cannot prove wrapper semantics. Never pass secrets in argv, configuration descriptions or approval messages.
+- `CONFIGURED` requires a concrete setting. Use exactly one `limit_flag` (such as `JOBS`, `--workers` or `-j`) with one matching numeric value in argv, or a `limit_env` name to set in the child environment. The controller applies the requested budget. Nested tools may override it. The recorded worker count remains unknown. Declare the entire command definition chain under `config`, interpreter and child executables under `tools`, and effective configuration and dependencies under `inputs`. Record dynamic or incomplete chains as `UNKNOWN`. Never classify an unverified selector as targeted.
+- Use the same `--task-id ID` across agents, repairs and resume for evidence attribution. Run planned checks, full suites and retries autonomously. Record the rationale for expanding scope. Unknown worker controls and unknown scope are recorded honestly. Commands with unknown control run fresh. The controller rejects commands absent from the supplied plan and requires coverage for task checks. A legacy phase candidate with an existing frozen verification binding can still run its exact command without a coverage map. A standalone project diagnostic without a task or plan can use `--reason TEXT`.
+- Only a built-in check with enforced controls may report `ENFORCED`. Existing optional forms include `syntax FILE.py FILE.json` and isolated `python3 -B -m unittest MODULE.CLASS.test_method [...]` or `discover [-s DIR]`. The latter uses isolated Python, a pre-import hard process limit and a verified inventory. If a project requires normal runner semantics, use an explicit project execution description.
+
+#### Autonomous execution
+
+For standalone project commands outside a task, pass a reason, for example `run-check --project PATH --name smoke --reason "Verify CLI setup" -- python3 --version`. Planned task checks use their coverage map. Built-in adapters require coverage.
+
+DevCrew no longer requests approval messages for local verification. Remove legacy `--approval-scope` and `--approval-source-id` options when resuming older commands. The `check-approval` reader is retired. Old grants and prompt receipts are never consulted for checks. Historical evidence remains subject to normal verification. Codex, sandbox and repository safeguards remain independent. Do not use a check to perform destructive or external actions outside the task.
+
+On Windows the lease uses an exclusive writer handle under the user profile. The controller duplicates the handle into the suspended command before resuming it in a kill-on-close Job Object.
+
+The shared POSIX lease uses a private directory under the system /tmp keyed by UID. A new process group publishes its identity before exec and inherits the lock. Surviving group members block subsequent checks even after the leader dies. Status is available as `devcrew-local-check`. Transparent nesting accepts one direct `python3 [-B] <plugin-root>/scripts/devcrew.py run-check --project HOST [--execution-root TASK] [--task-id ID] --name NAME -- LEAF` with identical roots and task. Freeze only LEAF in plans and bindings. The outer coverage describes LEAF. The CLI executes it once with one receipt. Different nested identities and additional inner options are rejected. Only cooperating processes using the same lease share this bound. The controller cannot intercept raw shell commands, other users or environments, external services, detached workers or all threads and descendants of third-party tools.
+
+The default budget is two. Supply a positive `--workers N` for a lower limit or an existing explicit override. A higher budget does not permit concurrent heavy checks.
+
+### Evidence applicability
+
+A command that changed HEAD, the index or the working tree can still be verified against its resulting state. It cannot certify an unchanged candidate or be reused. Identical current requests for unchanged checks can return the existing verified record. Check identity includes roots, task, effective command, worker budget, timeouts, environment, tool, input digests, code fingerprint, HEAD and index tree. The latest failed or interrupted attempt invalidates reuse. Identical retries then require a reason. Adapter-known targets are hashed even when ignored by Git. An unrelated later result cannot replace the sealed repair baseline. A documented `--rerun-reason`, mandatory candidate freshness or bounded flaky sample requests a fresh execution. Never use a receipt to bypass a required newer approval time.
+
+Set `inputs_complete: true` only with evidence that the check's paths and inputs cover the entire affected dependency closure, including tests and configuration. Files and directories are hashed recursively including ignored files. With an unchanged HEAD and matching complete impact, the controller can return the original immutable record after unrelated worktree changes. The ordinary candidate captures the current tree and records the source fingerprint for scoped reuse. The reviewer must inspect applicability. Unknown inputs, missing proof, changed files, tools or environment require a fresh check. A damaged record or log is reported. Use `--exact-tree` for wave and formal gates. `verify-check` remains strict. Historical evidence is never rewritten.
+
+Report CI availability and full regression status separately. Configured jobs do not imply a run. Distinguish NOT_RUN, PENDING, FAILED, UNAVAILABLE and PASSED. Only verified successful regression jobs for the exact commit, with a run reference, justify PASSED.
+
+## Execution evidence
+
+`run-check` runs the admitted adapter without a shell and persists full output plus structured evidence including command, cwd, exit code, start and end timestamps, Git revision when available, before/after fingerprints, wall/idle timeouts, a SHA-256 digest of the actual inherited environment, and a log digest. The evidence digest hashes the inherited environment except `CODEX_TOOL_CALL_ID`. Values are never recorded. Project commands receive the snapshot without `CODEX_THREAD_ID`, `CODEX_AGENT_ID`, `CODEX_TOOL_CALL_ID` and `PLUGIN_DATA`, plus any declared worker setting. Other checks retain their inherited variables. Formal verification and wave gates still compare the original evidence environment digest. A different environment after resume can require separate plan reconciliation independently of local execution. It writes a unique log and atomically written JSON sidecar under the configured host checks directory; schema version 1 records status as `passed`, `failed`, `timeout`, or `error`. For split host/task execution, `--project HOST_PROJECT_ROOT --execution-root TASK_WORKTREE_ROOT --task-id TASK_ID` stores the receipt and log in host checks state while running the command and calculating its Git HEAD/fingerprints in the task worktree. Receipts include `host_project_root`, `execution_root`, `execution_head_sha`, and optional `task_id`; their existing `cwd` identifies the host receipt directory. Pass expected `--execution-root` and optional `--task-id` to `verify-check` and `reuse-check`; mismatches fail even if HEAD/fingerprint match. New and old schema-version-1 records without split-root fields continue to use `cwd` as their single root. `verify-check` rejects missing, failed, timed-out, inconsistent, stale, or nonzero records. It compares the current execution-tree fingerprint, including tracked and nonignored untracked files; configured host checks are excluded only when host and execution roots are the same. The record is local evidence, not a tamper-proof attestation against a process that can edit all files. A non-Git project reports that freshness uses the local fingerprint only.
 
 `flaky-hunt` repeats the same real execution with `--max-runs` and `--timeout`, optionally bounded by finite positive `--max-seconds`. It stops on the first nonzero test exit (`caught`, exit 1), reports all-success at a limit as `not_caught` (exit 0), and reports timeout or executable errors as `environment_error` (exit 2). These outcomes describe observed runs and do not prove stability or acceptance.
 
@@ -75,7 +148,7 @@ Every phase in `phase init` planner output must include `verification_bindings`:
 
 `phase pre-candidate-reapprove --project HOST --task-id ID --phase-id P1 --planner-output FILE --spawn-receipt-id ID` is the narrow recovery operation for the first current phase before any candidate or review history exists. It requires the unchanged original task branch and HEAD, a fresh routed planner receipt for the same task and base, a valid replacement contract, and an eligible `PLANNED`, `EXECUTING` or `VERIFYING` phase. It preserves task identity and the complete semantic contract by exact equality, including domain evidence keys that are distinct from host lifecycle evidence; preserves phase order/dependencies and all later phase contracts; pins the replacement scope, verification bindings, current environment digest and approval time; archives the prior contract and dispatch/evidence history; clears active evidence and executor routing; and advances `contract_generation`. Schema-1 manifests without that field are generation zero. The new planner receipt is the sole generation-crossing authorizer; executor, reviewer, and later planner routes must bind the current generation. Stale issued routes and saved role receipts fail validation. Reapproval history is checked against the exact saved planner receipt and consumed issuance, including task/base, generation, routed identity, and complete saved worktree binding. Historical checks read the local stores directly and never promote an archived receipt to current role authority. A missing, duplicated, corrupt, or mismatched receipt or issuance fails closed; archive self-digests alone do not establish authority. Read-only worktree resolution runs Git queries with optional locks disabled so status inspection cannot refresh and rewrite the index stat cache. The operation uses manifest then receipt then dispatch locking and atomically replaces only the manifest; it preserves Git HEAD, the raw index bytes and staged, unstaged and untracked files. It cannot repair an interrupted candidate, accept or rewrite review history, or reapprove wave contracts.
 
-Candidate evidence retains the frozen verification contract; its digest is bound into the immutable commit by the `DevCrew-Verification` trailer. Review, resume and acceptance revalidate complete command coverage against that contract as well as the immutable Git identity. The full set of required checks is every ordered verification binding selected from project rules and the accepted plan through H4, for any stack (for example Go, PHPUnit, Jest or Python unittest). Candidate creation executes all bindings; acceptance requires fresh successful run-check records covering all of them on the exact candidate SHA and tree, supplied through repeatable `--evidence-record` arguments. The gate compares exact argv, timeouts, environment and approval time and verifies log integrity; it does not classify commands or parse framework-specific output. The inherited environment is compared conservatively except for the exact `CODEX_TOOL_CALL_ID` key, so changes to any other environment variable require restoring the agreed environment or explicit replanning. Host manifests, approvals and evidence are trusted local state; this is not a cryptographic attestation against a process able to rewrite all host files. Semantic adequacy of project-rule-derived commands, including full-suite coverage and a nonempty test run, remains the planner/reviewer's responsibility. Previously accepted phases whose single acceptance record does not cover their complete approved bindings fail closed when revalidated; automatic migration or recertification of those historical phases is not provided.
+Candidate evidence retains the frozen verification contract; its digest is bound into the immutable commit by the `DevCrew-Verification` trailer. Review, resume and acceptance revalidate complete command coverage against that contract as well as the immutable Git identity. The full set of required checks is every ordered verification binding selected from project rules and the accepted plan through H4, for any stack (for example Go, PHPUnit, Jest or Python unittest). Candidate creation executes all bindings; acceptance requires fresh successful run-check records covering all of them on the exact candidate SHA and tree, supplied through repeatable `--evidence-record` arguments. The gate compares exact argv, timeouts, environment and approval time and verifies log integrity; it does not classify commands or parse framework-specific output. The inherited environment is compared conservatively except for the exact `CODEX_TOOL_CALL_ID` key, so changes to any other environment variable require restoring the agreed environment or explicit replanning. Host manifests, approvals and evidence are trusted local state; this is not a cryptographic attestation against a process able to rewrite all host files. Semantic adequacy of project-rule-derived commands, including targeted dependency coverage and a nonempty test run, remains the planner/reviewer's responsibility. Previously accepted phases whose single acceptance record does not cover their complete approved bindings fail closed when revalidated; automatic migration or recertification of those historical phases is not provided.
 
 Each planned phase also carries a printable `commit_subject` in the form `type(TASK_ID): action`. After executor work reaches `READY_FOR_CLOSE`, `phase candidate-commit --project HOST --task-id ID --verification-bindings FILE` revalidates that phase's close-boundary evidence, requires the ordered binding file to equal the bindings already frozen in the accepted manifest, checks all staged, unstaged, untracked and deleted paths against `owned_scope`, and stages only those explicit paths. It computes the index tree before running required commands through task-root `run-check` records. Every receipt must match task ID, execution root, argv, phase base HEAD, unchanged fingerprints and candidate tree. The command creates one commit whose sole parent is the immutable phase base, advances the task branch with compare-and-swap, updates durable lifecycle state, and records commit SHA, tree and verification references as `COMMITTED`.
 
@@ -91,6 +164,8 @@ A failed final replace/fsync may leave either pending state or a visible consist
 
 `phase review-start --phase-id ID` validates the exact candidate commit, sole parent, tree, branch/HEAD, clean task worktree, and verification evidence. It sets `REVIEWING` and returns a reviewer contract bound to `TASK_ID`, `PHASE_ID`, `BASE_SHA` and `TARGET_SHA=CANDIDATE_SHA`, with `GOAL` and `MAIN_SCENARIO` from the same accepted phase contract as the executor, plus phase acceptance, verification, owned scope, and context. Reviewer issuance validates these fields against the persisted manifest and rejects substituted goals or scenarios. Reviewer checks all acceptance criteria, the main scenario, critical edge cases and whether tests demonstrate the behavior, distinguishing observations from assumptions. For ordinary phase acceptance, the reviewer examines the immutable Git snapshot `BASE_SHA..TARGET_SHA`. For the final schema-v2 task review, the fresh reviewer also reads every immutable original-intent source, independently derives task outcomes (including unmapped omissions), and inspects the exact final candidate tree, relevant accepted predecessor work, and existing host evidence bound to that tree; the phase diff alone is insufficient for task-level certification. `phase review-report --report HOST_REPORT.json` accepts exact identity fields plus `VERDICT` (`PASS` or `FAIL`) and `FINDINGS`; the authoritative final schema-v2 PASS also requires its exact `INTENT_REVIEW` extension described below. Reports must be host-local. PASS requires an empty blocking findings array. Ordinary and phase review reports also accept optional `ADVISORIES`, a list of objects with a nonempty `SUMMARY` and a nonempty `EVIDENCE` array of references. Advisories are preserved for the reviewed candidate and do not affect acceptance or recovery routing. Reports without this field remain valid. Each FAIL finding preserves `CLASSIFICATION`, `SUMMARY`, and nonempty `EVIDENCE`. `LOCAL_FIX` halts as `LOCAL_FIX_REQUIRED`, `SYSTEMIC_REPLAN` as `REPLAN_REQUIRED`, and `OWNER_DECISION_REQUIRED` as `BLOCKED`; no repair is automatic. The manifest stores the normalized host-relative report reference and byte digest. Resume and acceptance reread the file and fail closed if it is missing, changed, or no longer matches the candidate identity/verdict/findings. Candidate commit, worktree, branch and evidence are revalidated when recording the report and again at acceptance. `phase accept --phase-id ID` requires the saved PASS and revalidates the immutable target and evidence before setting `ACCEPTED` and `ACCEPTED_SHA`. `phase advance --phase-id NEXT` explicitly makes the next sequential phase current after all declared dependencies and the immediately preceding phase are accepted; its phase base is the immediately preceding accepted SHA. This preserves linear branch history even when a phase depends on an earlier phase. Before any later-phase resume, dispatch, writer routing, or advance, DevCrew rechecks the full accepted predecessor chain: each commit object, sole parent, tree and trailers, candidate evidence, and the host report bytes, digest, identity and PASS verdict. The task branch must still point at the expected accepted boundary and be clean before a later-phase writer is dispatched. `phase resume` returns `PHASE_COMMITTED_AWAITING_REVIEW`, `PHASE_REVIEW_REQUIRED`, `PHASE_REVIEW_ACCEPTANCE_READY`, or `PHASE_ACCEPTED` as appropriate, never dispatching an executor during review. Capacity rejection leaves the candidate at the same `REVIEWING` target for resume. An interrupted or inconsistent candidate fails closed as `PHASE_COMMIT_INCONSISTENT`.
 
+On re-review, ordinary and phase reviewer inputs include `PRIOR_REVIEWS` when archived reviews exist. Each entry supplies the earlier `CANDIDATE_ID` (ordinary) or `TARGET_SHA` (phase), `FINDINGS` and `ADVISORIES` from that task or phase. Recheck them against the current candidate. Earlier conclusions cannot certify the new code. The [release verdict](../skills/devcrew-review/references/coverage.md#release-verdict) accompanies the human response separately from the machine report. It neither changes the acceptance schema nor authorizes deployment.
+
 Acceptance also requires the persisted formal `review-start` marker and a
 matching routed reviewer spawn receipt. The receipt binds `ROUTE_ID`, resolved
 model/effort, spawn mode, actual `AGENT_ID`, task/phase, and exact
@@ -98,7 +173,7 @@ model/effort, spawn mode, actual `AGENT_ID`, task/phase, and exact
 host report stores that receipt ID and agent ID. Direct, unrouted, inherited,
 or stale-target reports remain advisory and cannot accept or advance a phase.
 
-For `LOCAL_FIX`, resume requests the same phase's executor with only the saved findings, phase base, rejected candidate SHA, owned scope, acceptance, and verification. `phase local-fix-start` preserves the rejected candidate and report in cycle history, then resets the durable task checkout to the unchanged phase base. The fix returns through fresh successful full-suite verification and candidate creation; a separate reviewer receives the replacement candidate's exact new SHA. Old verification and review remain bound to the rejected SHA and cannot accept its replacement. Each further `LOCAL_FIX` starts another explicit cycle. `SYSTEMIC_REPLAN` and `OWNER_DECISION_REQUIRED` remain stop states.
+For `LOCAL_FIX`, resume requests the same phase's executor role under the current [cost policy](cost-policy.md) with only the saved findings, phase base, rejected candidate SHA, owned scope, acceptance, and verification. `phase local-fix-start` preserves the rejected candidate and report in cycle history, then resets the durable task checkout to the unchanged phase base. Rerun only failed and related tests for the repair, then require fresh evidence for all frozen local gates at candidate creation; a separate reviewer receives the replacement candidate's exact new SHA. Old verification and review remain bound to the rejected SHA and cannot accept its replacement. Each further `LOCAL_FIX` starts another explicit cycle. `SYSTEMIC_REPLAN` and `OWNER_DECISION_REQUIRED` remain stop states.
 
 Independent executor work exposes `executor_lifecycle: NEW_CONTEXT_REQUIRED` in
 phase resume results, regardless of context telemetry. The executor
@@ -112,6 +187,66 @@ state. This receipt preserves history but does not authorize another phase.
 Receipt helpers enforce recorded authority; they cannot intercept arbitrary
 host followup calls or prove host observations that were not reported.
 
+
+## User-visible phase close evidence
+
+For a phase with an observable user result, the coordinator records one
+end-to-end criterion from the confirmed brief, its actions, and its expected
+result before testing. On the final implementation, the coordinator performs
+only those actions through the real product interface and compares observed
+results with the recorded expectation. The phase result links to a saved API
+or web QA report appropriate to that interface. Report `PASS` when observed
+results meet the expectation; report `FAIL` with the exact failing step,
+expected result, and observation when they do not; use `unverified` with the
+reason required evidence is missing. Do not add a write method, object
+identifier, persistence check, or other step absent from the selected
+criterion. Completing task cards or passing tests is not a substitute for this
+report; it must identify the current attempt and expose verifiable
+observations.
+
+Only include a process restart and restored-state check when they are explicit
+in the selected criterion; require post-restart navigation only if it is also
+specified. Confirm the stop and new process, and link each QA report to the
+environment lifecycle it observes; a report bound to a stopped process is
+historical evidence only. Observe the state named by the criterion through an
+appropriate report on the new process. If lifecycle and observations cannot
+be linked reliably or the QA report cannot establish the expected result on
+the new process, report `unverified` with the concrete limitation. The
+synthetic DraftBox demonstration is a specific exception: its two separate run
+IDs use the same save/restart/reopen expectation, which fails for broken
+restoration and passes for corrected restoration. Missing evidence is
+reported as `unverified` and does not count as completion of the criterion.
+
+## Autopilot phase coverage
+
+Before computing the first `READY` task, the coordinator must run the public,
+read-only command:
+
+```text
+python3 scripts/devcrew.py phase-coverage --input PHASE.json
+```
+
+`PHASE.json` is a transient snapshot, not a second task or requirements
+database. It contains `requested_phase_id` and `phases`; only the matching
+phase is evaluated. Its `sources` cite the authoritative inputs used to build
+the snapshot. `requirements` records have `id`, `status` (`CONFIRMED` or
+`UNCONFIRMED`) and `source`; `decisions` have `id`, `status` (`ACCEPTED`,
+`PROPOSED` or `REJECTED`) and a `reference` for accepted decisions; `tasks`
+have `id`, `requirement_ids` and `decision_ids`. Each confirmed requirement
+must be referenced by a task in the selected phase, and every selected-phase
+task must have at least one confirmed requirement or accepted, cited decision
+as its basis. Unknown, unconfirmed, uncited and cross-phase IDs are not
+evidence of coverage. Neighboring phase records are ignored, so their own
+coverage gaps do not block the selected phase.
+
+The CLI emits JSON with `status` (`PASS` or `BLOCKED`), `phase_id`, and sorted
+`diagnostics`. It exits 0 on `PASS` and 1 on a coverage/source blocker. Invalid
+JSON input is a CLI error. The coordinator collects this snapshot from the
+existing authoritative artifacts and reports the exact diagnostic IDs before
+selecting a task. The check does not change those artifacts or infer that the
+supplied source inventory is complete; that remains the coordinator's
+responsibility. Existing task graphs need no migration, but missing source or
+link data blocks the first selection until the coordinator can provide it.
 
 ## Original intent and task completion
 
@@ -148,8 +283,12 @@ missing, malformed or changed registry. The reviewer identity must differ from t
 persisted matrix has its own digest, so removal or alteration is a concrete
 context gap rather than a mutable substitute for the user request. A planner
 receipt alone is insufficient: its requirement-complete technical plan
-(steps, owned scope and verification) is persisted and accepted by exact digest
-before executor dispatch; executor/reviewer payloads bind that same plan.
+(steps, owned scope, verification and structured COVERAGE) is persisted and accepted by exact digest
+before executor dispatch. Executor and reviewer payloads bind that same plan.
+Ordinary executors receive identical absolute `PROJECT_ROOT` and
+`TASK_WORKTREE_ROOT` fields in `ORDINARY_CURRENT_CHAT`, verified against the
+current Git root and any saved checkout identity at issuance and claim. Already
+delivered packets keep their original registration contract.
 `ordinary accept` requires a routed independent PASS, coverage of every
 original requirement ID, currently revalidated evidence and the same
 fingerprint. Any change rejects the stale review. Resume revalidates candidate
@@ -404,6 +543,8 @@ operation.
 
 `run-check` emits a JSON `check_started` event to stderr with `pid`, `log` and `record` paths. Stdout remains the final record path followed by its summary. Optional positive finite `--idle-timeout` stops a command that produces no new log bytes for that interval; the default imposes only the wall timeout. Timeout records add `timeout_kind: wall|idle`. Ctrl+C produces an `interrupted` record and stops the owned process tree. POSIX also handles SIGTERM. A hard Windows process termination closes the wrapper’s Job Object and stops its children, but cannot produce a final record. `flaky-hunt` treats interruption as an environment error and stops.
 
+The [local check contract](#local-check-contract) serializes run-check, flaky-hunt and candidate commands across projects before launch. Named resources add constraints.
+
 `run-check --resource NAME --resource-dir DIR` requires both options and acquires a nonblocking local file lock before running. Busy resources return an error without starting the command. All participants must use the same dedicated local directory/name. Lock files remain permanently; do not unlink them. On POSIX the child inherits the locked descriptor. On Windows the child holds a duplicate of the share-deny-write resource handle, and the wrapper owns a kill-on-close Job Object for the entire command tree. Killing the wrapper terminates the job; a competing writer cannot take the resource while the direct child still holds its handle. Protected commands must not daemonize or close that descriptor intentionally. These locks coordinate cooperating processes, not remote hosts or unrelated clients.
 
 `resource-status --resource-dir DIR --name NAME` is read-only, returns `{resource, busy, owner}`, and does not create a missing directory or file. `owner` is null when free; busy metadata may briefly be unavailable during acquisition. Metadata includes wrapper PID, host, project and start time; kernel lock ownership, not stale metadata, determines busy state. Existing non-DevCrew files and symlinks are not overwritten.
@@ -418,9 +559,9 @@ When the host cannot relay an issued formal executor package inline,
 `executor-delivery --project HOST --task-id ID --route-id ROUTE` registers
 file delivery for that unconsumed route. It revalidates current phase authority
 and preserves the exact package in the private dispatch registry. Use the
-returned `spawn` unchanged for a fresh executor context. Its message directs
+file transport for a fresh executor context. On v2, claim before submitting it. Its message directs
 the executor to verify the full package SHA-256 and read all text before
-editing. The host reports the actual `spawn` and `spawn_payload_sha256` to
+editing. With the legacy transport, the host reports the actual `spawn` and `spawn_payload_sha256` to
 `capacity-report`. The resulting receipt binds both package and delivered
 arguments. An inline report for a file-delivery route, an altered package, and
 file delivery for a same-agent follow-up are rejected. File delivery requires
@@ -432,9 +573,9 @@ When the host cannot relay an issued formal reviewer package inline,
 delivery for that unconsumed reviewer route. It revalidates the current formal
 review authority, including phase, base, exact candidate and generation, and
 returns a fresh independent reviewer spawn with the same route, model, effort
-and `fork_turns=none`. The reviewer verifies the complete package digest and
+and `fork_turns=none`. On v2, claim before submitting the file transport. The reviewer verifies the complete package digest and
 reads every segment, including `ORIGINAL_INTENT`, the candidate review
-contract, acceptance and evidence, before reviewing. The host reports the
+contract, acceptance and evidence, before reviewing. With the legacy transport, the host reports the
 actual `spawn` and `spawn_payload_sha256` through the ordinary capacity
 postflight. Its receipt binds both the original issued package and delivered
 spawn arguments; altered packages, digests, spawns, roles, consumed routes and
@@ -450,7 +591,127 @@ Review.
 
 `estimate-summary --records LEDGER.jsonl` validates measured observations using the [calibration contract](../skills/devcrew-session/references/estimate-calibration.md). JSON reports groups with counts, totals and total actual/estimate ratio, plus exclusions for changed scope/model. It rejects malformed rows, unsupported units, nonfinite/invalid numbers and repeated observation identities with exit 2. Empty input produces empty groups. Both commands are read-only, require no initialization, and add no external dependencies.
 
-## Agent capacity postflight
+## Agent launch protocol
+
+Use `dispatch` for newly issued ordinary and formal planner, executor and reviewer assignments. The [specialist helper](cost-policy.md#dispatch-and-read-only-dry-run) prepares separate advisory calls and grants no lifecycle authority. Issuance stores one
+immutable routed contract. Select file delivery before claiming a formal route.
+The `contract_sha256` hashes canonical JSON of `{spawn, route, dispatch}` with the
+original inline spawn. The `transport_sha256` hashes just the actual host arguments,
+including the file reader when selected. Both use UTF-8, sorted keys, compact
+separators and unescaped Unicode. The host compares its actual native call to the
+returned transport. Never reconstruct package text, hashes or runtime observations.
+
+Run `devcrew.py dispatch OP --project HOST --task-id ID --lifecycle ordinary|formal
+--route-id ROUTE [--event FILE]`. The coordinator follows the runtime's
+`next_action` and returned route ID. Only a **new** `SPAWN_ONCE` response from
+`claim` authorizes submitting its exact `spawn` once. Persist the host call and its
+correlation with the reported attempt in the normal host history.
+
+- `recover` reads the saved state. `CLAIM` means request a claim. With
+  `RECONCILE_HOST`, inspect actual host call history, including its arguments and
+  the returned agent ID. Resume on new host evidence. If the host cannot establish an outcome, preserve
+  the attempt as a technical blocker and stop dependent retries; a timeout alone
+  cannot establish non-delivery.
+- After actual success, `observe` takes an event with `kind=SPAWN_SUCCESS`,
+  `attempt_id`, `agent_id`, `transport_sha256`, `model`, `reasoning_effort`,
+  `agent_type` and `fork_turns`. Use the observed call and result. The host
+  persists the observation, registers it through the owning lifecycle, and
+  returns its `receipt_id`. If registration is interrupted, `recover` finishes
+  it from the durable observation. Exact redelivery returns the same receipt.
+- `WAIT_RESULT` keeps the coordinator waiting on the registered agent. On an
+  observed terminal result call `finish` with `attempt_id`, `agent_id` and
+  `result` (compact structured output or verified evidence references, 64 KiB
+  maximum, excluding secrets and transcripts). `USE_RESULT` returns the saved
+  result. Submit it to the existing plan, candidate, checks or review gate.
+  A terminal agent requesting context replacement may set `handoff_required=true`
+  in its terminal observation; reconcile termination before claiming a replacement.
+- For a definite host rejection use `observe` with `attempt_id`, `kind=CAPACITY_REJECTED`,
+  exact `error=agent thread limit reached` and a host `evidence` reference.
+  For confirmed non-delivery use `kind=NOT_DELIVERED`, `error=host confirmed no delivery`
+  and its native evidence. With `WAIT_FOR_RECOVERY_EVIDENCE` claim the saved route
+  once the host supplies fresh evidence that the cause has cleared, using an event
+  containing `recovery_evidence`. Ambiguous delivery stays in reconciliation.
+  If an upgrade invalidates the saved policy, the executor location changes
+  in the assignment, or the host can no longer honor the saved role, model or effort,
+  reissue the same stage with a current runtime snapshot. A `RETRYABLE` route
+  can be superseded only with confirmed non-delivery for every attempt.
+  Its history stays on the old route. The replacement still requires fresh
+  recovery evidence, including after another reissue before claim. A preference
+  change alone does not replace a retry. Never reissue to bypass an ambiguous
+  delivery, live agent, missing registration or exhausted budget.
+  Attempts, including replacement routes, are bounded per logical assignment.
+  On `REPORT_TECHNICAL_BLOCKER` preserve evidence and stop dependent retries.
+  Internal errors never request owner approval.
+- Fresh protocol-v2 repairs use a new claimed executor for the authorized writer
+  cycle after the preceding writer is terminal. Separate independent review,
+  source, scope, checkout, candidate, check and acceptance gates still apply.
+
+Previously issued records keep their wire format and historical digests.
+Explicit legacy runtime descriptors (`dispatch_protocol: 1`) support older
+hosts. A task using v2 rejects a downgrade. Never switch protocols to retry
+an uncertain call. On `RECONCILE_LEGACY` use the returned original route and any saved
+receipt/agent identity to recover its host outcome through its original
+registration path. Reconciliation never grants a second launch. Legacy same-agent followups retain their origin
+receipt and cycle checks.
+
+### Recovering a mismatched delivery
+
+The coordinator drives these transitions in the same task. Keep host observations
+in the private checks directory. Keep transient event files outside the Git
+workspaces or in an ignored directory. Supply
+them with `dispatch observe --event FILE` and the original lifecycle, task and route.
+
+1. On `READ_HOST_CALL`, read the complete actual native spawn call and its reply.
+   Submit `kind=NATIVE_SPAWN`, the original `attempt_id`, native `call_id`, returned
+   `agent_id`, actual `arguments` object and `effective` values for `model`,
+   `reasoning_effort`, `agent_type` and `fork_turns`. A 0.27.0 attempt still in
+   `RECONCILE_HOST` can start here. Use the host record, including omitted or
+   extra arguments. An actual argument mismatch suffices to quarantine a child
+   even when its effective configuration is unavailable. Positive registration
+   requires all four effective values. A truncated display, the issued packet or a child assertion
+   cannot establish what ran. Runtime compares the entire call and retains its
+   digest, divergent fields, observed configuration and call identity. An exact
+   native call can correct an erroneous compact report through normal registration.
+2. On `VERIFY_AGENT_TERMINATION`, retain the child identity and discard its output.
+   Obtain a native per-agent terminal status for this same child and send
+   `kind=AGENT_TERMINATED`, `attempt_id`, `call_id`, `agent_id`, `source`
+   (`list_agents` or `wait_agent`), `terminal_ref` identifying the observed record,
+   `status` (`completed`, `failed`, `stopped` or `cancelled`), and `status_record`
+   naming a host export relative to the configured checks directory. The JSON
+   export contains `tool`, `tool_use_id` and a `statuses` map from native agent ID
+   to observed status. Runtime reads the bounded regular file, verifies the
+   reference and matching status, and pins its digest. Only use a
+   host result reporting an explicit terminal status. Silence, an interrupt
+   request, a progress message or a wait timeout supplies no terminal evidence.
+   The host is the trusted observer. The CLI has no native agent-status reader.
+3. Runtime compares the host and assigned Git checkout with the pre-call
+   snapshots, including HEAD, branch, staged entries, tracked and nonignored
+   untracked files. Only the untracked journal and verified untracked host exports
+   matching their pinned content digests are exempt. Other files in the checks
+   directory and all tracked files remain covered by the Git comparison.
+   Preexisting dirty work must match. On `RECONCILE_WORKSPACE`
+   preserve files and evidence. Resume with `recover` after independently
+   reconciling changes. The coordinator must account for ignored artifacts and
+   external effects separately when relevant. Never discard changes to obtain a match.
+4. `VOIDED` records termination and a matching workspace. It grants no result
+   or receipt. On `REISSUE_CONTRACT`, immediately run the owning lifecycle's
+   original issuance procedure against current phase/plan authority. Select file
+   delivery when appropriate and claim the fresh route. Runtime checks workspace
+   identity again at claim, enforces the shared attempt budget and allows a
+   single replacement launch. Normal candidate, verification and independent
+   review gates apply. On `USE_CURRENT_ROUTE` resume the recorded replacement.
+
+A claim created before snapshots were recorded requires independent host evidence
+retained **before that call**. Its terminal event can additionally supply
+`preclaim_ref` and `preclaim_snapshot` keyed by absolute Git root, each containing
+`head`, `branch` (full symbolic ref), `index_sha256` (SHA-256 of Git's
+`ls-files --stage -z` bytes) and `files_sha256` (DevCrew content/mode
+fingerprint). The preclaim reference names a host export in the checks directory
+containing the same `attempt_id` and `workspace` snapshot. The coordinator may add that evidence once to the same terminal
+observation. A missing baseline remains a technical blocker. A post-call clean
+status or newly manufactured baseline cannot attest to the earlier checkout.
+
+## Legacy agent capacity postflight
 
 DevCrew prepares spawn payloads; the host runtime actually calls `spawn_agent`
 and must report its observed result because the Python helper cannot catch a
@@ -508,8 +769,6 @@ using it, then makes at most one host spawn call and reports that outcome.
 There is no automatic retry, role fallback, rerouting, cross-task agent reuse,
 or capacity-driven task-worktree operation. Interrupting an agent does not
 prove that a runtime slot has been released.
-
-Every candidate/final commit requires a fresh successful full test suite for the current tree, including LOCAL_FIX replacements. Project rules and the accepted plan define that suite through the existing ordered verification bindings; candidate creation and acceptance require complete coverage of those bindings. Targeted checks may be used during development and are not classified by DevCrew.
 
 ## Evidence-backed correction and review reconsideration
 

@@ -118,7 +118,7 @@ are outside the sync ownership contract. The role contract explicitly separates:
   override. Roles such as executor-agent do not gain this field implicitly.
 - `LOCAL_OVERRIDE_FIELDS`: `model`, `model_reasoning_effort`.
 
-A local model/effort change is accepted and recorded; managed-field edits and
+Both override fields are optional. Sync drops inherited pins on upgrade, retains explicit local values independently and recognizes removal of an override. A local model/effort change is accepted and recorded; managed-field edits and
 unknown fields fail closed with `SYNC_CONFLICT` before any writes. Only known
 contract string fields are rendered, so unknown settings cannot disappear.
 The allowlist is a versioned implementation contract, not a universal TOML
@@ -127,7 +127,7 @@ schema. Updating it requires an explicit migration decision.
 Each role state stores `template_sha256` (raw shipped bytes),
 `installed_sha256` (actual installed bytes), `managed_fields` (ordered field
 names), `managed_fields_sha256`, `local_overrides` and
-`override_fields_sha256` (per-field hashes of installed model/effort values).
+`override_fields_sha256` (per-field hashes of installed model/effort values, hashing JSON null for an absent field).
 `locally_modified` reflects the presence of allowed overrides. Semantic hashes
 use SHA-256 of UTF-8 JSON with sorted keys, `ensure_ascii=False`, and compact
 `,`/`:` separators. No complete role TOML is stored in state.

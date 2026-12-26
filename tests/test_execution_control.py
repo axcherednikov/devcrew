@@ -7,11 +7,13 @@ import sys
 import time
 import unittest
 
-import test_devcrew
 import test_edge_cases
+from devcrew_test_helpers import fixture_cli, reserve_controller
 
 
 class ExecutionControl(unittest.TestCase):
+    setUpClass = classmethod(reserve_controller)
+
     run_cli = test_edge_cases.EdgeCases.run_cli
     project = test_edge_cases.EdgeCases.project
     initialized = test_edge_cases.EdgeCases.initialized
@@ -19,7 +21,7 @@ class ExecutionControl(unittest.TestCase):
     def command(self, project, code, *options):
         return [
             sys.executable,
-            str(test_devcrew.CLI),
+            *fixture_cli(shared_slot=True),
             "run-check",
             "--project",
             str(project),
@@ -59,6 +61,37 @@ class ExecutionControl(unittest.TestCase):
                 self.command(project, "pass", "--idle-timeout", bad), capture_output=True
             )
             self.assertEqual(result.returncode, 2)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX resource locks")
+    def test_checks_share_one_slot_even_with_different_named_resources(self):
+        project = self.initialized()
+        locks = project / ".codex/checks/locks"
+        first = subprocess.Popen(
+            self.command(
+                project, "import time; time.sleep(20)", "--resource", "db", "--resource-dir", locks
+            ),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            self.assertEqual(json.loads(first.stderr.readline())["event"], "check_started")
+            for options in ((), ("--resource", "lint", "--resource-dir", locks)):
+                command = self.command(project, "print('unexpected')", *options)
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("devcrew-local-check is busy", result.stderr)
+                self.assertNotIn("check_started", result.stderr)
+        finally:
+            first.terminate()
+            first.communicate(timeout=5)
+        resumed = subprocess.run(
+            self.command(
+                project, "pass", "--resource", "devcrew-local-check", "--resource-dir", locks.parent
+            ),
+            capture_output=True,
+        )
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
 
     @unittest.skipUnless(os.name == "posix", "POSIX resource locks")
     def test_exclusive_resource_and_release_after_interrupt(self):
@@ -120,6 +153,10 @@ class ExecutionControl(unittest.TestCase):
         first.stderr.close()
         status = self.run_cli("resource-status", "--resource-dir", directory, "--name", "db")
         self.assertTrue(json.loads(status.stdout)["busy"])
+        slot = self.run_cli(
+            "resource-status", "--resource-dir", directory.parent, "--name", "devcrew-local-check"
+        )
+        self.assertTrue(json.loads(slot.stdout)["busy"])
         release.touch()
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:

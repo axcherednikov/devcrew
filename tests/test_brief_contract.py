@@ -97,7 +97,10 @@ class BriefContract(unittest.TestCase):
         self.assertIn("Economy is the autopilot default", self.autopilot)
         self.assertIn("Do not hardcode model names", self.autopilot)
         cost_policy = (ROOT / "docs" / "cost-policy.md").read_text()
-        self.assertIn("NORMAL / COMPLEX AGENT EXECUTION executor | bounded / medium |", cost_policy)
+        self.assertIn(
+            "NORMAL executor | standard / medium",
+            cost_policy,
+        )
 
     def test_grill_is_optional_mode_inside_existing_brief_skill(self):
         self.assertIn("optional", self.skill.lower())
@@ -159,7 +162,10 @@ class BriefContract(unittest.TestCase):
     def test_grill_preserves_dynamic_model_routing(self):
         self.assertIn("alter the shared dynamic cost/model-routing policy", self.autopilot)
         cost_policy = (ROOT / "docs" / "cost-policy.md").read_text()
-        self.assertIn("Simple / complex coordinator | strong / low or medium |", cost_policy)
+        self.assertIn(
+            "Simple / complex coordinator | strong / low or medium | Only for a delegated coordinator |",
+            cost_policy,
+        )
 
     def test_grill_reuses_existing_adr_and_decision_record(self):
         self.assertIn("existing ADR mechanism", self.grill)

@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from devcrew_test_helpers import fixture_coverage
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
@@ -45,11 +47,16 @@ def planner_receipt(project, task_id, base, message):
         path.unlink()
     runtime = {
         "models": [
-            {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]},
-            {"id": "strong-test", "capabilities": ["strong"], "efforts": ["low", "medium", "high"]},
+            {"id": "work-model", "capabilities": ["standard"], "efforts": ["low", "medium"]},
+            {
+                "id": "review-model",
+                "capabilities": ["strong"],
+                "efforts": ["low", "medium", "high"],
+            },
         ],
         "roles": {},
         "generic_available": True,
+        "dispatch_protocol": 1,
         "explicit_model_effort": True,
     }
     issued = devcrew_dispatch.issue_route(
@@ -119,6 +126,7 @@ class PreCandidateReapprovalTests(unittest.TestCase):
                     "index": 0,
                     "verification": "verify source",
                     "argv": [sys.executable, "-c", "pass"],
+                    "coverage": fixture_coverage(["source.py"], [sys.executable, "-c", "pass"]),
                 }
             ],
             "commit_boundary": "P1 capability",
@@ -162,6 +170,9 @@ class PreCandidateReapprovalTests(unittest.TestCase):
                 "index": 0,
                 "verification": "verify source",
                 "argv": [sys.executable, "-c", "print('fresh')"],
+                "coverage": fixture_coverage(
+                    ["source.py"], [sys.executable, "-c", "print('fresh')"]
+                ),
             }
         ]
         return value
@@ -244,6 +255,7 @@ class PreCandidateReapprovalTests(unittest.TestCase):
                 "task_acceptance": {"status": "NOT_ASSESSED", "review": None},
             }
             for phase in plan["phases"]:
+                test_phase_review_lifecycle.cover_phase(phase)
                 phase["verification_bindings"] = devcrew_phase.verification_bindings(
                     phase["verification"], phase["verification_bindings"]
                 )
@@ -728,6 +740,7 @@ class PreCandidateReapprovalTests(unittest.TestCase):
         ):
             changed_phase.pop(field, None)
         changed_phase["status"] = "PLANNED"
+        test_phase_review_lifecycle.cover_phase(changed_phase)
         changed_phase["goal"] = "authorized replacement contract after environment reapproval"
         replan = planner_receipt(
             fixture.host,
@@ -1277,6 +1290,9 @@ class PreCandidateReapprovalTests(unittest.TestCase):
                 "index": 0,
                 "verification": "verify source",
                 "argv": [sys.executable, "-c", "print('fresh')"],
+                "coverage": fixture_coverage(
+                    ["source.py"], [sys.executable, "-c", "print('fresh')"]
+                ),
             }
         ]
         devcrew_phase.pin_verification(replacement["phases"][0])
@@ -1336,6 +1352,9 @@ class PreCandidateReapprovalTests(unittest.TestCase):
                 "index": 0,
                 "verification": "verify source",
                 "argv": [sys.executable, "-c", "print('fresh')"],
+                "coverage": fixture_coverage(
+                    ["source.py"], [sys.executable, "-c", "print('fresh')"]
+                ),
             }
         ]
         devcrew_phase.pin_verification(replacement["phases"][0])
@@ -1412,6 +1431,9 @@ class PreCandidateReapprovalTests(unittest.TestCase):
                 "index": 0,
                 "verification": "verify source",
                 "argv": [sys.executable, "-c", "print('fresh')"],
+                "coverage": fixture_coverage(
+                    ["source.py"], [sys.executable, "-c", "print('fresh')"]
+                ),
             }
         ]
         replacement["phases"][1] = json.loads(json.dumps(initial["phases"][1]))
@@ -1484,6 +1506,9 @@ class PreCandidateReapprovalTests(unittest.TestCase):
                 "index": 0,
                 "verification": "verify source",
                 "argv": [sys.executable, "-c", "print('fresh')"],
+                "coverage": fixture_coverage(
+                    ["source.py"], [sys.executable, "-c", "print('fresh')"]
+                ),
             }
         ]
         devcrew_phase.pin_verification(replacement["phases"][0])
@@ -1602,6 +1627,9 @@ class PreCandidateReapprovalTests(unittest.TestCase):
                 "index": 0,
                 "verification": "verify source",
                 "argv": [sys.executable, "-c", "print('fresh')"],
+                "coverage": fixture_coverage(
+                    ["source.py"], [sys.executable, "-c", "print('fresh')"]
+                ),
             }
         ]
         devcrew_phase.pin_verification(replacement_phase)
@@ -1702,6 +1730,7 @@ class PreCandidateReapprovalTests(unittest.TestCase):
         replacement.pop("planner_dispatch", None)
         replacement.pop("manifest_revision", None)
         current = replacement["phases"][0]
+        test_phase_review_lifecycle.cover_phase(current)
         for key in (
             "base_sha",
             "verification_sha256",
@@ -1769,6 +1798,8 @@ class PreCandidateReapprovalTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         planner = fixture.manifest["planner_dispatch"]["spawn_receipt_id"]
+        for phase in fixture.manifest["phases"]:
+            test_phase_review_lifecycle.cover_phase(phase)
         fixture.path.unlink()
         devcrew_phase.initialize_manifest(
             fixture.path, fixture.manifest, fixture.receipt, fixture.host, planner
@@ -2158,10 +2189,15 @@ class PreCandidateReapprovalTests(unittest.TestCase):
 
         runtime = {
             "models": [
-                {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]}
+                {
+                    "id": "work-model",
+                    "capabilities": ["standard"],
+                    "efforts": ["low", "medium"],
+                }
             ],
             "roles": {"executor-agent": {"available": True, "supports_overrides": True}},
             "generic_available": True,
+            "dispatch_protocol": 1,
             "explicit_model_effort": True,
         }
         phase = json.loads(self.path.read_text())["phases"][0]

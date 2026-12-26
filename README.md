@@ -13,7 +13,7 @@
 
 DevCrew is a development harness for Codex. It helps you plan, implement, test, and review changes in a Git repository.
 
-The plugin uses the project's own test commands and saves their output alongside the task. For changes that need independent review, a separate agent checks the diff against the original request.
+DevCrew maps requirements to checks, runs the project's own commands and saves the results alongside the task. For changes that need independent review, a separate agent traces the changed behavior, tests its assumptions against realistic failures and rechecks the findings before reporting release readiness.
 
 ## Requirements
 
@@ -32,6 +32,8 @@ codex plugin add devcrew@devcrew-community
 ```
 
 If you're installing from a Git clone, first [export the release files](docs/en/guide.md#install-the-plugin). Codex copies the directory you register.
+
+Upgrading from 0.24.x? [Sync the project roles](docs/en/guide.md#upgrade-an-existing-project) and start a fresh session. The coordinator now chooses a model and reasoning effort for each assignment.
 
 ## Quick Start
 

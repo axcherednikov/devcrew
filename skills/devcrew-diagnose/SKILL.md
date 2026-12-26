@@ -7,6 +7,8 @@ description: "Investigate the unknown cause of intermittent failures, regression
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 Apply the shared [task readiness rule](../devcrew-task/references/task-readiness.md) to bound the investigation and state observable evidence; diagnosis remains read-only unless a fix was separately requested.
 
 Apply the mandatory [loop guard](../devcrew-task/references/loop-guard.md): on `LOOP_DETECTED`, stop dependent automatic work, preserve evidence and resolve the technical blocker internally when possible. Ask the user only for a concrete owner decision, missing data/access or material work/cost authorization.
@@ -23,7 +25,7 @@ After resolving the target project and before substantive investigation, apply t
 4. For intermittent failures, record attempts and reproduction rate (failures / total attempts), along with the reproduction conditions. For performance investigations, capture a comparable baseline before changing inputs, environment, or the measured path; report method, environment, sample count and limitations.
 5. Prefer deterministic tools and small controlled experiments. Keep each probe tied to a hypothesis and expected information gain. If a second consecutive probe cycle produces no new discriminating evidence, return `LOOP_DETECTED`, stop probing and report the technical blocker to the coordinator. Resolve it internally from bounded evidence when possible; ask the user only for a concrete owner choice, missing data/access or material work/cost authorization, and wait for that answer before dependent work.
 6. Do not change production implementation, apply a fix, or silently turn a probe into product code. Test or diagnostic fixtures needed for a reusable reproduction are allowed when they do not alter production behavior; explain and contain any disposable harness.
-7. Follow the shared [cost policy](../../docs/cost-policy.md): prefer a bounded model for delegated read-only analysis, deterministic tools first, compact context, and a stronger model only through the documented escalation path. Do not dispatch agents merely because a diagnosis is difficult. For long investigations, use the shared [context handoff policy](../../docs/cost-policy.md) and pass compact state rather than full history.
+7. Follow the shared [cost policy](../../docs/cost-policy.md): standard/medium for ordinary analysis, economy/low only for trivial lookups, deterministic tools first, compact context, and a stronger model only through the documented escalation path. Do not dispatch agents merely because a diagnosis is difficult. For long investigations, use the shared [context handoff policy](../../docs/cost-policy.md) and pass compact state rather than full history.
 
 ## Completion and handoff
 

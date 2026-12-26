@@ -27,7 +27,9 @@ class ReviewerBriefTests(unittest.TestCase):
     def review_target(self, manifest):
         value = copy.deepcopy(manifest)
         value["phases"][0].update(
-            status="COMMITTED", candidate_commit={"base": "a" * 40, "sha": "b" * 40}
+            status="COMMITTED",
+            evidence=["checks/health.json"],
+            candidate_commit={"base": "a" * 40, "sha": "b" * 40, "closure_digests": ["d" * 64]},
         )
         return devcrew_phase.review_target(value, "P1")
 
@@ -54,6 +56,63 @@ class ReviewerBriefTests(unittest.TestCase):
         )
         self.assertIn(scenario, message)
         self.assertNotIn("Later readiness scenario", message)
+
+    def test_re_review_receives_only_prior_candidate_findings_and_advice(self):
+        self.assertNotIn("PRIOR_REVIEWS", self.review_target(self.manifest))
+        finding = {"SUMMARY": "Broken retry", "EVIDENCE": ["worker.py:17"]}
+        advice = {"SUMMARY": "Redundant call", "EVIDENCE": ["worker.py:20"]}
+        self.manifest["phases"][0]["review_cycles"] = [
+            {
+                "review_report": {
+                    "target_sha": "c" * 40,
+                    "findings": [finding],
+                    "advisories": [advice],
+                },
+                "executor_dispatch": {"private": "do not forward"},
+            }
+        ]
+        target = self.review_target(self.manifest)
+        self.assertEqual(
+            target["PRIOR_REVIEWS"],
+            [{"TARGET_SHA": "c" * 40, "FINDINGS": [finding], "ADVISORIES": [advice]}],
+        )
+        message = devcrew_context._reviewer_contract(
+            "T01", "P1", "a" * 40, "b" * 40, target, ["checks/health.json"]
+        )
+        self.assertIn("Broken retry", message)
+        self.assertNotIn("do not forward", message)
+
+    def test_three_passes_and_localized_release_summary_reach_both_review_paths(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        coverage = (root / "skills/devcrew-review/references/coverage.md").read_text()
+        for phrase in (
+            "Three mandatory passes",
+            "even when no findings",
+            "PRIOR_REVIEWS",
+            "Ready for release",
+            "Not ready for release",
+            "Ready with risks",
+            "Insufficient evidence for a release decision",
+            "Готово к выкладке",
+            "Можно выкладывать с рисками",
+            "К выкладке не готово",
+            "Недостаточно данных для решения о выкладке",
+            "Блокирует выкладку",
+            "Не блокирует выкладку",
+            "Что проверено",
+            "Что осталось неподтверждённым",
+        ):
+            self.assertIn(phrase, coverage)
+        for path in (
+            "skills/devcrew-review/SKILL.md",
+            "skills/devcrew-setup/assets/agents/reviewer-agent.toml",
+            "skills/devcrew-task/SKILL.md",
+            "skills/devcrew-autopilot/SKILL.md",
+        ):
+            with self.subTest(path=path):
+                text = (root / path).read_text()
+                self.assertIn("coverage.md", text)
+                self.assertIn("release verdict", text)
 
     def test_legacy_manifest_preserves_explicit_missing_scenario(self):
         validated = devcrew_phase.validate_manifest(self.manifest, self.receipt)
@@ -130,10 +189,7 @@ class ReviewerBriefTests(unittest.TestCase):
                 "planning_assessment": {"status": "NOT_ASSESSED", "assessment": None},
                 "task_acceptance": {"status": "NOT_ASSESSED", "review": None},
             }
-            manifest["phases"][0].update(
-                status="COMMITTED", candidate_commit={"base": "a" * 40, "sha": "b" * 40}
-            )
-            target = devcrew_phase.review_target(manifest, "P1")
+            target = self.review_target(manifest)
             intent = target["ORIGINAL_INTENT"]
             self.assertEqual(intent["plan_sha256"], devcrew_phase.intent_plan_digest(manifest))
             self.assertEqual(intent["sources"], [source])

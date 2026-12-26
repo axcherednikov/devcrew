@@ -21,11 +21,11 @@ a failed corrected candidate requires coordinator assessment and an evidence-bac
 `--continuation FILE` before another correction. It is not an automatic owner
 question. Reconsider a disproven review with `review-reconsider` on the same SHA.
 Within that boundary,
-`LOCAL_FIX` resumes the same phase with the executor
+`LOCAL_FIX` resumes the same phase with a newly routed executor
 and only the saved findings, phase base, rejected candidate SHA, owned scope,
 acceptance, and verification. Start that explicit cycle with
 `local-fix-start`; it preserves the rejected candidate/report and resets the
-task checkout to the unchanged phase base. Reverify from scratch, make a new
+task checkout to the unchanged phase base. Rerun only failed and related tests, make a new
 candidate, and dispatch a new review against its exact SHA. Each rejection
 creates another visible cycle. `SYSTEMIC_REPLAN` stops for replan and
 `OWNER_DECISION_REQUIRED` stops for the owner. Resume during review uses the
@@ -57,9 +57,14 @@ Then verify the parts a path comparison cannot establish:
 - Transaction boundaries, authorization, retry/idempotency and numeric behavior follow relevant project conventions. Recheck assumptions that drifted during implementation.
 - For risky conditions, perform the targeted test-quality check in [review coverage](../../devcrew-review/references/coverage.md). Never mutate the shared tree while another writer or test run owns it.
 
-Return accepted / needs-fix with changed paths, exact evidence, deviations and unresolved findings. For delegated AGENT EXECUTION, route `LOCAL_FIX` to the same executor, `SYSTEMIC_REPLAN` to decision-agent and then executor, and `OWNER_DECISION_REQUIRED` to the user; the coordinator does not edit delegated production code. For DIRECT, the host may correct its own mechanical change. Rerun affected checks before a dependent wave. Escalate changes to agreed external contracts or scope; do not ask permission for ordinary in-scope fixes. A clean postflight does not substitute for final integrated tests or review.
+Return accepted / needs-fix with changed paths, exact evidence, deviations and unresolved findings. For delegated AGENT EXECUTION, route `LOCAL_FIX` to the executor role, `SYSTEMIC_REPLAN` to decision-agent and then executor, and `OWNER_DECISION_REQUIRED` to the user; the coordinator does not edit delegated production code. For DIRECT, the host may correct its own mechanical change. Rerun affected checks before a dependent wave. Escalate changes to agreed external contracts or scope; do not ask permission for ordinary in-scope fixes. A clean postflight does not substitute for final integrated tests or review.
 
 ## Reporting a host spawn result
+
+For all new routes follow the [agent launch protocol](../../../docs/runtime-contract.md#agent-launch-protocol). Record terminal results through
+`finish` before advancing a lifecycle or requesting a fresh repair writer.
+
+### Legacy formal spawn receipts
 
 The host runtime performs each `spawn_agent` call. A Python helper that prepares
 the dispatch cannot catch an exception raised by that runtime. After each
@@ -122,4 +127,4 @@ review findings. The first independent local finding may remain `LOCAL_FIX`;
 a root-cause/invariant returning after correction requires assessment of progress.
 `LOOP_DETECTED` stops repeated actions without discriminating evidence; confirmed
 technical errors remain internal when a bounded continuation is justified. Reuse one bounded impact inventory for
-one closure pass and one review. Every candidate/final commit, including a `LOCAL_FIX` replacement, requires a fresh successful full test suite on the current tree. Targeted checks remain available during development; DevCrew does not classify them.
+one closure pass and one review. Apply [targeted testing](targeted-testing.md) to each candidate and replacement. Check the actual diff against the plan, dependency coverage, worker budget, rerun reasons, the reason for any full run and CI gaps. Require fresh evidence for every approved local binding.

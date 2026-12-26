@@ -28,6 +28,10 @@ Describe the expected outcome, included and excluded changes, and dependencies. 
 
 For each criterion, record an observable check and link to its result. Identify anything unverified and explain why.
 
+## Targeted checks
+
+Map changes and dependencies to risks, exact commands, selectors and expected outcomes. Record mandatory gates, exclusions, reasons for reruns or a full suite, and the shared worker limit, override duration and scheduling owner. Run checks autonomously. Record CI coverage, gaps, regression status, commit and result URL separately.
+
 ## Ownership and stages
 
 Identify the implementer, directory, owned paths, and dependencies for each part. An unfinished part blocks any dependent wave. A wave's checks must cover its integrated tree.

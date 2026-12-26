@@ -32,6 +32,24 @@ part of output tokens. These APIs apply to Agents API sessions, not to desktop
 has a threshold, but that API feature is not a DevCrew desktop lifecycle hook.
 DevCrew does not scrape UI or read undocumented local session storage.
 
+### Passing spawn arguments without retyping the assignment
+
+A host that can invoke the native tool programmatically can pass the exact
+`claim.spawn` object and correlate the native call ID and returned agent ID with
+that claim. In the inspected Desktop session the collaboration tool takes
+structured arguments and is exposed separately from the JavaScript tool runner.
+The DevCrew Python process has no handle to invoke that session's native tool.
+The existing formal file delivery shortens the message the coordinator relays.
+
+In the 0.28.0 transport evaluation, a trusted `PreToolUse` hook replaced
+all six spawn arguments on the engine bundled with Desktop. Postflight and
+child input matched the immutable assignment. In two projectless GUI sessions
+the test hook produced no control event and the child received the placeholder.
+DevCrew keeps the hook as an evaluation fixture pending a successful trusted
+GUI run. The Desktop connector can pass the original message to a standalone
+thread programmatically. That operation does not supply a native child receipt.
+[Experiment and reproduction](../evaluation/desktop-spawn-hook.md)
+
 ## Configuration
 
 An optional `agent_context` object belongs in the project's existing
@@ -137,7 +155,10 @@ All builders include explicit model/effort and fresh context. Matching typed
 roles are preferred; unavailable or conflicting pins require a generic role
 with the exact caller-supplied role contract, or `AGENT_RUNTIME_REQUIRED`.
 
-Retain the record before the coordinator submits the payload to the real tool.
+For new assignments the coordinator claims the issued route and submits the exact
+transport only on `SPAWN_ONCE`. A context replacement requires a recorded terminal
+handoff from the previous agent. Reconcile interrupted calls and register results
+through the [agent launch protocol](runtime-contract.md#agent-launch-protocol).
 `ROUTE_APPLIED=false` describes preparation, not a failed spawn. Use
 `devcrew_cost.confirm_route` with runtime's effective model/effort after launch;
 missing evidence stays UNCONFIRMED and differing values produce MISMATCH.

@@ -392,9 +392,11 @@ def _derive_dispatch_issuance(project_root, task_id, role, identity, intent):
         or not intent["task_name"]
     ):
         raise ValueError("DISPATCH_ROUTE_REQUIRED: intent role or task name is invalid")
-    if not isinstance(intent["message"], str) or not intent["message"]:
+    if not (role == "executor" and intent["message"] is None) and (
+        not isinstance(intent["message"], str) or not intent["message"]
+    ):
         raise ValueError("DISPATCH_ROUTE_REQUIRED: intent message is required")
-    if re.search(r"(?:^|\n)ENGINEERING_REQUIREMENTS:", intent["message"]):
+    if re.search(r"(?:^|\n)ENGINEERING_REQUIREMENTS:", intent["message"] or ""):
         raise ValueError(
             "DISPATCH_SERVICE_MARKER_DUPLICATE: requirements envelope is reserved for canonical issuance"
         )
@@ -425,8 +427,13 @@ def _derive_dispatch_issuance(project_root, task_id, role, identity, intent):
         role, intent["runtime"], intent.get("caller_selection"), route_options
     )
     if role == "executor":
-        message = _authoritative_executor_message(project_root, task_id, identity)
-        if intent["message"] != message:
+        message = _authoritative_executor_message(
+            project_root,
+            task_id,
+            identity,
+            legacy=intent["runtime"].get("dispatch_protocol", 2) == 1,
+        )
+        if intent["message"] is not None and intent["message"] != message:
             raise ValueError(
                 "PHASE_EXECUTION_CONTRACT_MISMATCH: executor intent differs from current host phase"
             )
@@ -473,7 +480,7 @@ def _derive_dispatch_issuance(project_root, task_id, role, identity, intent):
     )
 
 
-def _authoritative_executor_message(project_root, task_id, identity):
+def _authoritative_executor_message(project_root, task_id, identity, *, legacy=False):
     """Build the exact executor contract from the current persisted phase input."""
     project = pathlib.Path(project_root)
     _binding, receipt = _dispatch_worktree_binding(project, task_id)
@@ -498,49 +505,54 @@ def _authoritative_executor_message(project_root, task_id, identity):
         raise ValueError(
             "PHASE_EXECUTOR_ROUTE_STALE: route must match current phase and writer cycle"
         )
+    packet_root = project if legacy else project.resolve()
+    contract = _executor_contract(packet_root, receipt, phase_input)
+    message = "PHASE_EXECUTION_CONTRACT: " + json.dumps(
+        contract, ensure_ascii=False, sort_keys=True
+    )
     if "rejected_candidate_sha" in phase_input:
-        contract = {
-            "TASK_ID": task_id,
-            "PHASE_ID": phase_input["phase_id"],
-            "BASE_SHA": phase_input["base_sha"],
-            "REJECTED_CANDIDATE_SHA": phase_input["rejected_candidate_sha"],
-            "FINDINGS": phase_input["findings"],
-            "OWNED_SCOPE": phase_input["owned_scope"],
-            "ACCEPTANCE": phase_input["acceptance"],
-            "VERIFICATION": phase_input["verification"],
-            "INSTRUCTION": phase_input["instruction"] + " Do not commit.",
-        }
-        if "original_intent" in phase_input:
-            contract["ORIGINAL_INTENT"] = phase_input["original_intent"]
-        message = "PHASE_EXECUTION_CONTRACT: " + json.dumps(
-            contract, ensure_ascii=False, sort_keys=True
-        )
         message += "\nEXECUTION_LOCATION: " + json.dumps(
-            {"PROJECT_ROOT": str(project), "TASK_WORKTREE_ROOT": str(task_root)},
+            {
+                "PROJECT_ROOT": str(packet_root),
+                "TASK_WORKTREE_ROOT": receipt["task_worktree_root"],
+            },
             ensure_ascii=False,
             sort_keys=True,
         )
-        return message
+    return message
+
+
+def _executor_contract(project, receipt, phase_input):
     contract = {
-        "TASK_ID": task_id,
+        "TASK_ID": phase_input["task_id"],
         "PHASE_ID": phase_input["phase_id"],
-        "CURRENT_PHASE": phase_input["phase_id"],
-        "TASK_WORKTREE_ROOT": phase_input["task_worktree_root"],
-        "GOAL": phase_input["goal"],
-        "MAIN_SCENARIO": phase_input["main_scenario"],
+        "BASE_SHA": phase_input["base_sha"],
         "OWNED_SCOPE": phase_input["owned_scope"],
         "ACCEPTANCE": phase_input["acceptance"],
         "VERIFICATION": phase_input["verification"],
-        "KNOWN_CONTRACTS": phase_input["known_contracts"],
-        "DO_NOT_CHANGE": phase_input["do_not_change"],
         "INSTRUCTION": phase_input["instruction"] + " Do not commit.",
-        "PROJECT_ROOT": str(project),
-        "BASE_SHA": phase_input["base_sha"],
-        "TASK_WORKTREE_RECEIPT": receipt,
     }
+    if "rejected_candidate_sha" in phase_input:
+        contract.update(
+            REJECTED_CANDIDATE_SHA=phase_input["rejected_candidate_sha"],
+            FINDINGS=phase_input["findings"],
+        )
+    else:
+        contract.update(
+            CURRENT_PHASE=phase_input["phase_id"],
+            TASK_WORKTREE_ROOT=phase_input["task_worktree_root"],
+            GOAL=phase_input["goal"],
+            MAIN_SCENARIO=phase_input["main_scenario"],
+            KNOWN_CONTRACTS=phase_input["known_contracts"],
+            DO_NOT_CHANGE=phase_input["do_not_change"],
+            PROJECT_ROOT=str(project),
+            TASK_WORKTREE_RECEIPT=receipt,
+        )
+    if "coverage" in phase_input:
+        contract["COVERAGE"] = phase_input["coverage"]
     if "original_intent" in phase_input:
         contract["ORIGINAL_INTENT"] = phase_input["original_intent"]
-    return "PHASE_EXECUTION_CONTRACT: " + json.dumps(contract, ensure_ascii=False, sort_keys=True)
+    return contract
 
 
 def _route_options(selection):
@@ -821,38 +833,7 @@ def _validate_dispatch_authority(
                     "PHASE_EXECUTION_CONTRACT_REQUIRED: executor payload must carry the host phase contract"
                 )
             supplied = json.loads(match.group(1))
-            if "rejected_candidate_sha" in phase_input:
-                expected_contract = {
-                    "TASK_ID": phase_input["task_id"],
-                    "PHASE_ID": phase_input["phase_id"],
-                    "BASE_SHA": identity["BASE_SHA"],
-                    "REJECTED_CANDIDATE_SHA": phase_input["rejected_candidate_sha"],
-                    "FINDINGS": phase_input["findings"],
-                    "OWNED_SCOPE": phase_input["owned_scope"],
-                    "ACCEPTANCE": phase_input["acceptance"],
-                    "VERIFICATION": phase_input["verification"],
-                    "INSTRUCTION": phase_input["instruction"] + " Do not commit.",
-                }
-                if "original_intent" in phase_input:
-                    expected_contract["ORIGINAL_INTENT"] = phase_input["original_intent"]
-            else:
-                expected_contract = {
-                    "TASK_ID": phase_input["task_id"],
-                    "PHASE_ID": phase_input["phase_id"],
-                    "CURRENT_PHASE": phase_input["phase_id"],
-                    "TASK_WORKTREE_ROOT": phase_input["task_worktree_root"],
-                    "GOAL": phase_input["goal"],
-                    "MAIN_SCENARIO": phase_input["main_scenario"],
-                    "OWNED_SCOPE": phase_input["owned_scope"],
-                    "ACCEPTANCE": phase_input["acceptance"],
-                    "VERIFICATION": phase_input["verification"],
-                    "KNOWN_CONTRACTS": phase_input["known_contracts"],
-                    "DO_NOT_CHANGE": phase_input["do_not_change"],
-                    "INSTRUCTION": phase_input["instruction"] + " Do not commit.",
-                    "PROJECT_ROOT": str(project),
-                    "BASE_SHA": identity["BASE_SHA"],
-                    "TASK_WORKTREE_RECEIPT": receipt,
-                }
+            contract_receipt = receipt
             if "rejected_candidate_sha" not in phase_input:
                 bound_receipt = supplied.get("TASK_WORKTREE_RECEIPT")
                 stable_fields = (
@@ -871,12 +852,26 @@ def _validate_dispatch_authority(
                     raise ValueError(
                         "TASK_WORKTREE_BINDING_STALE: phase payload has a mismatched worktree receipt"
                     )
-                expected_contract["TASK_WORKTREE_RECEIPT"] = bound_receipt
-            if "original_intent" in phase_input:
-                expected_contract["ORIGINAL_INTENT"] = phase_input["original_intent"]
+                contract_receipt = bound_receipt
+            expected_contract = _executor_contract(project, contract_receipt, phase_input)
+            # Historical packets may name the same host checkout through
+            # its platform path alias (e.g. /var vs /private/var on macOS).
+            if "PROJECT_ROOT" in expected_contract and isinstance(
+                supplied.get("PROJECT_ROOT"), str
+            ):
+                observed_root = pathlib.Path(supplied["PROJECT_ROOT"])
+                if observed_root.is_absolute() and observed_root.resolve() == project.resolve():
+                    expected_contract["PROJECT_ROOT"] = supplied["PROJECT_ROOT"]
             if supplied != expected_contract:
+                changed = sorted(
+                    k
+                    for k in supplied.keys() | expected_contract.keys()
+                    if k not in supplied
+                    or k not in expected_contract
+                    or supplied[k] != expected_contract[k]
+                )
                 raise ValueError(
-                    "PHASE_EXECUTION_CONTRACT_MISMATCH: payload must match host current phase"
+                    f"PHASE_EXECUTION_CONTRACT_MISMATCH: fields {', '.join(changed)} differ from host phase"
                 )
             _validate_requirements_payload(
                 project, task_id, spawn_payload["message"], role, phase_input["owned_scope"]
@@ -911,30 +906,46 @@ def _validate_dispatch_authority(
         raise ValueError(f"PHASE_REVIEW_START_REQUIRED: {exc}") from exc
 
 
-def _build_routed_spawn(task_name, message, selection, runtime, *, role_contract=None):
-    """Build an unissued payload for an internal final-mutation pipeline only.
+def specialist_spawn(
+    task_name,
+    message,
+    specialist,
+    runtime,
+    *,
+    decision_complexity="NORMAL",
+    risk="low",
+    publication_authorized=False,
+):
+    """Prepare a bounded, non-gating specialist call. No production or acceptance authority."""
+    from devcrew import ROLE_NAMES
 
-    The capability snapshot must describe actual loaded roles, rather than
-    role-file existence. A generic fallback needs the exact supplied contract.
-    """
-    if not isinstance(selection, dict) or not selection.get("RESOLVED_MODEL"):
-        raise ValueError("AGENT_RUNTIME_REQUIRED: unresolved route")
-    if not isinstance(runtime, dict) or runtime.get("explicit_model_effort") is not True:
-        raise ValueError("AGENT_RUNTIME_REQUIRED: explicit model/effort controls unavailable")
-    selection = _spawn_selection(selection.get("ROLE"), runtime, selection, {})
-    selection["ROUTE_ID"] = uuid.uuid4().hex
-    model, effort = selection["RESOLVED_MODEL"], selection.get("REASONING_EFFORT")
-    observed = next(
-        (item for item in devcrew_cost.runtime_models(runtime) if item["id"] == model), None
+    if specialist not in ROLE_NAMES or specialist in (
+        "decision-agent",
+        "executor-agent",
+        "reviewer-agent",
+    ):
+        raise ValueError("expected a non-gating specialist role")
+    if specialist == "gitlab-commenter" and publication_authorized is not True:
+        raise ValueError("explicit publication authorization required")
+    if (
+        not isinstance(message, str)
+        or not message.strip()
+        or not isinstance(task_name, str)
+        or not task_name.strip()
+    ):
+        raise ValueError("specialist task name and bounded assignment required")
+    selection = devcrew_cost.route(
+        "research",
+        runtime=runtime,
+        risk=risk,
+        decision_complexity=decision_complexity,
+        task_class=specialist,
     )
-    if observed is None or effort not in observed["efforts"]:
-        raise ValueError("AGENT_RUNTIME_REQUIRED: route unavailable in current snapshot")
-    role = selection.get("ROLE")
-    typed = {
-        "executor": "executor-agent",
-        "reviewer": "reviewer-agent",
-        "planner": "decision-agent",
-    }.get(role)
+    return _build_routed_spawn(task_name, message, selection, runtime, specialist=specialist)
+
+
+def _spawn_mode(runtime, typed, model, effort):
+    """Use the same role-specific evidence for initial and retry transport selection."""
     roles = runtime.get("roles", {})
     if not isinstance(roles, dict):
         raise ValueError("runtime roles must be an object")
@@ -961,11 +972,46 @@ def _build_routed_spawn(task_name, message, selection, runtime, *, role_contract
             reason = "pinned_effort_mismatch"
         else:
             reason = "unconfirmed_role_override"
+    return mode, reason
+
+
+def _build_routed_spawn(
+    task_name, message, selection, runtime, *, role_contract=None, specialist=None
+):
+    """Build an unissued payload for an internal final-mutation pipeline only.
+
+    The capability snapshot must describe actual loaded roles, rather than
+    role-file existence. A generic fallback needs the exact supplied contract.
+    """
+    if not isinstance(selection, dict) or not selection.get("RESOLVED_MODEL"):
+        raise ValueError("AGENT_RUNTIME_REQUIRED: unresolved route")
+    if not isinstance(runtime, dict) or runtime.get("explicit_model_effort") is not True:
+        raise ValueError("AGENT_RUNTIME_REQUIRED: explicit model/effort controls unavailable")
+    selection = _spawn_selection(selection.get("ROLE"), runtime, selection, {})
+    selection["ROUTE_ID"] = uuid.uuid4().hex
+    model, effort = selection["RESOLVED_MODEL"], selection.get("REASONING_EFFORT")
+    observed = next(
+        (item for item in devcrew_cost.runtime_models(runtime) if item["id"] == model), None
+    )
+    if observed is None or effort not in observed["efforts"]:
+        raise ValueError("AGENT_RUNTIME_REQUIRED: route unavailable in current snapshot")
+    role = selection.get("ROLE")
+    typed = {
+        "executor": "executor-agent",
+        "reviewer": "reviewer-agent",
+        "planner": "decision-agent",
+    }.get(role, specialist)
+    mode, reason = _spawn_mode(runtime, typed, model, effort)
+    if mode == "generic":
         if runtime.get("generic_available") is not True:
             raise ValueError(
                 "AGENT_RUNTIME_REQUIRED: compatible typed role and generic fallback unavailable"
             )
-        if role != "reviewer" and (not isinstance(role_contract, str) or not role_contract.strip()):
+        if (
+            role != "reviewer"
+            and not specialist
+            and (not isinstance(role_contract, str) or not role_contract.strip())
+        ):
             raise ValueError(
                 "AGENT_RUNTIME_REQUIRED: generic fallback requires exact role contract"
             )
@@ -988,19 +1034,25 @@ def _build_routed_spawn(task_name, message, selection, runtime, *, role_contract
         "A boolean assertion or rewording is not progress. Expected test-first RED and planned "
         "bounded reproduction alone are not recurrence. Follow skills/devcrew-task/references/loop-guard.md."
     )
-    message = loop_guard + "\n" + message
+    package = pathlib.Path(__file__).resolve().parents[1]
+    testing_policy = package / "skills/devcrew-task/references/targeted-testing.md"
+    message = loop_guard + "\n" + testing_policy.read_text(encoding="utf-8") + "\n" + message
     if role == "reviewer":
-        package = pathlib.Path(__file__).resolve().parents[1]
-        role_path = package / "skills/devcrew-setup/assets/agents/reviewer-agent.toml"
         policy_path = package / "skills/devcrew-review/references/coverage.md"
-        reviewer_instructions = tomllib.loads(role_path.read_text(encoding="utf-8"))[
+        message = policy_path.read_text(encoding="utf-8") + "\n" + message
+    if specialist:
+        dispatch.update(ADVISORY_ONLY=True, SPECIALIST=specialist)
+        message = (
+            "Advisory assignment only. Do not edit production code, approve work, or dispatch other roles.\n"
+            + message
+        )
+    if role == "reviewer" or specialist or (mode == "generic" and typed):
+        role_path = package / f"skills/devcrew-setup/assets/agents/{typed}.toml"
+        instructions = tomllib.loads(role_path.read_text(encoding="utf-8"))[
             "developer_instructions"
         ]
-        message = (
-            reviewer_instructions + "\n" + policy_path.read_text(encoding="utf-8") + "\n" + message
-        )
-        if role_contract == reviewer_instructions:
-            role_contract = None
+        if role_contract != instructions:
+            message = instructions + "\n" + message
     # Preserve caller-provided role text byte-for-byte, including on fallback.
     if role_contract:
         message = role_contract + "\n" + message
@@ -1032,6 +1084,8 @@ def routed_spawn(
     requirements_scope=None,
 ):
     """Build and durably issue a runnable DevCrew dispatch payload."""
+    if isinstance(selection, dict) and selection.get("ROLE") == "research":
+        raise ValueError("DISPATCH_ROUTE_REQUIRED: use specialist_spawn for advisory research")
     if (
         not isinstance(project_root, (str, pathlib.Path))
         or not isinstance(task_id, str)
@@ -1106,6 +1160,7 @@ def routed_task_spawn(
     """Build the executor payload bound to its registered task checkout."""
     if not isinstance(selection, dict) or selection.get("ROLE") != "executor":
         raise ValueError("task worktree payload requires an executor route")
+    selection = _spawn_selection("executor", runtime, selection, {})
     fields = {
         "TASK_ID": task_id,
         "PROJECT_ROOT": project_root,
@@ -1168,65 +1223,6 @@ def routed_task_spawn(
             "WORKTREE_LINKAGE_MISMATCH",
             "executor base SHA differs from the accepted current-phase base",
         )
-    # Mark writer dispatch only after manifest and phase gates have passed.
-    _validate_task_worktree(project_root, task_id, task_worktree_root, base_sha, receipt)
-    # The lifecycle validator rotates its nonce when a writer dispatch is recorded.
-    receipt = devcrew_worktree.resolve(project_path, task_id, read_only=True)
-    if "rejected_candidate_sha" in phase_input:
-        phase_contract = {
-            "TASK_ID": phase_input["task_id"],
-            "PHASE_ID": phase_input["phase_id"],
-            "BASE_SHA": base_sha,
-            "REJECTED_CANDIDATE_SHA": phase_input["rejected_candidate_sha"],
-            "FINDINGS": phase_input["findings"],
-            "OWNED_SCOPE": phase_input["owned_scope"],
-            "ACCEPTANCE": phase_input["acceptance"],
-            "VERIFICATION": phase_input["verification"],
-            "INSTRUCTION": phase_input["instruction"] + " Do not commit.",
-        }
-        if "original_intent" in phase_input:
-            phase_contract["ORIGINAL_INTENT"] = phase_input["original_intent"]
-    else:
-        phase_contract = {
-            "TASK_ID": phase_input["task_id"],
-            "PHASE_ID": phase_input["phase_id"],
-            "CURRENT_PHASE": phase_input["phase_id"],
-            "TASK_WORKTREE_ROOT": phase_input["task_worktree_root"],
-            "GOAL": phase_input["goal"],
-            "MAIN_SCENARIO": phase_input["main_scenario"],
-            "OWNED_SCOPE": phase_input["owned_scope"],
-            "ACCEPTANCE": phase_input["acceptance"],
-            "VERIFICATION": phase_input["verification"],
-            "KNOWN_CONTRACTS": phase_input["known_contracts"],
-            "DO_NOT_CHANGE": phase_input["do_not_change"],
-            "INSTRUCTION": phase_input["instruction"] + " Do not commit.",
-            "PROJECT_ROOT": str(project_path),
-            "BASE_SHA": base_sha,
-            "TASK_WORKTREE_RECEIPT": receipt,
-        }
-        if "original_intent" in phase_input:
-            phase_contract["ORIGINAL_INTENT"] = phase_input["original_intent"]
-    contract = "PHASE_EXECUTION_CONTRACT: " + json.dumps(
-        phase_contract, ensure_ascii=False, sort_keys=True
-    )
-    # `message` may contain the planner's whole-task notes; it is deliberately not
-    # forwarded to a writer. The manifest owns the current phase assignment.
-    spawned = _build_routed_spawn(
-        task_name, contract, selection, runtime, role_contract=role_contract
-    )
-    if "rejected_candidate_sha" in phase_input:
-        # Location is dispatch metadata for the receiving executor's cwd selection;
-        # keep it outside the bounded repair contract itself.
-        spawned["spawn"]["message"] += "\nEXECUTION_LOCATION: " + json.dumps(
-            {"PROJECT_ROOT": str(project_path), "TASK_WORKTREE_ROOT": str(worktree_path)},
-            ensure_ascii=False,
-            sort_keys=True,
-        )
-        contract += "\nEXECUTION_LOCATION: " + json.dumps(
-            {"PROJECT_ROOT": str(project_path), "TASK_WORKTREE_ROOT": str(worktree_path)},
-            ensure_ascii=False,
-            sort_keys=True,
-        )
     active_fix = phase_input.get("rejected_candidate_sha")
     phase = next(item for item in manifest["phases"] if item["phase_id"] == phase_input["phase_id"])
     active = phase.get("active_local_fix")
@@ -1237,19 +1233,41 @@ def routed_task_spawn(
         "WRITER_CYCLE": active["cycle_id"] if active else 0,
         "REJECTED_CANDIDATE_SHA": active_fix,
     }
-    spawned["issuance_intent"] = {
-        "role": "executor",
-        "task_name": task_name,
-        "message": contract,
-        "runtime": runtime,
-        "route_options": _route_options(selection),
-        "role_contract": role_contract,
-    }
-    _issue_spawn(project_path, task_id, identity, spawned)
-    return spawned
+    from devcrew_launch import protocol_version
+
+    registry = devcrew_capacity.dispatch_receipt_path(project_path, task_id, create=True)
+    # Legacy hosts require a rotated checkout receipt inside the issued packet.
+    # Check protocol compatibility before rotation, while excluding other issuers.
+    with devcrew_phase._manifest_lock(manifest_file), devcrew_dispatch._locked(registry):
+        version = protocol_version(runtime, devcrew_dispatch._read(registry)["issued_routes"])
+        _validate_task_worktree(
+            project_root,
+            task_id,
+            task_worktree_root,
+            phase_input["base_sha"],
+            receipt,
+            mark_writer=version == 1,
+        )
+        return _issue_spawn(
+            project_path,
+            task_id,
+            identity,
+            {
+                "issuance_intent": {
+                    "role": "executor",
+                    "task_name": task_name,
+                    "message": None,
+                    "runtime": runtime,
+                    "route_options": _route_options(selection),
+                    "role_contract": role_contract,
+                }
+            },
+        )
 
 
-def _validate_task_worktree(project_root, task_id, task_worktree_root, base_sha, receipt):
+def _validate_task_worktree(
+    project_root, task_id, task_worktree_root, base_sha, receipt, *, mark_writer=True
+):
     """Verify the executor root is the registered task worktree for this project."""
     invalid = "TASK_WORKTREE_INVALID: expected registered linked task worktree"
     if (
@@ -1326,7 +1344,10 @@ def _validate_task_worktree(project_root, task_id, task_worktree_root, base_sha,
         head = git(registered_path, "rev-parse", "HEAD")
         if resolved_base.lower() != base_sha.lower() or head.lower() != base_sha.lower():
             raise ValueError(invalid)
-        devcrew_worktree.validate_dispatch(repository, task_id, registered_path, base_sha, receipt)
+        if mark_writer:
+            devcrew_worktree.validate_dispatch(
+                repository, task_id, registered_path, base_sha, receipt
+            )
     except (OSError, ValueError, RuntimeError):
         raise ValueError(invalid) from None
 
@@ -1372,10 +1393,11 @@ def _spawn_selection(role, runtime, selection, options):
 def _reviewer_contract(
     task_id, phase_id, base_sha, target_sha, review_contract, verification_evidence
 ):
-    optional = {"ORIGINAL_INTENT"}
-    if not isinstance(review_contract, dict) or set(review_contract) not in (
+    optional = {"ORIGINAL_INTENT", "PRIOR_REVIEWS"}
+    coverage_fields = {"COVERAGE", "PLANNED_EVIDENCE"}
+    if not isinstance(review_contract, dict) or set(review_contract) - optional not in (
         REVIEW_CONTRACT_FIELDS,
-        REVIEW_CONTRACT_FIELDS | optional,
+        REVIEW_CONTRACT_FIELDS | coverage_fields,
     ):
         raise ValueError("REVIEW_CONTRACT_REQUIRED: supply the exact formal review-start contract")
     expected = {

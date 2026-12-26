@@ -7,6 +7,8 @@ description: "Prepare a brief on request or when material requirements remain un
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 Apply the shared [task readiness rule](../devcrew-task/references/task-readiness.md) when assessing whether uncertainty requires a full brief; accessible facts and bounded technical choices stay within the owning role.
 
 Apply the mandatory [loop guard](../devcrew-task/references/loop-guard.md): on `LOOP_DETECTED`, stop dependent automatic work, preserve evidence and resolve the technical blocker internally when possible. Ask the user only for a concrete owner decision, missing data/access or material work/cost authorization.
@@ -26,6 +28,8 @@ For a sufficiently formed, non-trivial plan, decision, or ADR with material risk
 Every final brief distinguishes `CONFIRMED DECISIONS`, `OPEN MATERIAL QUESTIONS`, `IMPLEMENTATION ASSUMPTIONS`, and `ADR STATUS` (`none`, `recommended`, `proposed`, or `accepted/existing`). Show dependencies among open questions when they clarify order. For autopilot handoff, only dependent tasks wait on an unresolved question; send executors confirmed decisions and relevant ADR references, not Q&A history. An unconfirmed recommendation is not a requirement.
 
 When implementation materially depends on language/runtime compatibility, record the confirmed supported version constraint and its evidence source in the technical brief or task. Omit version inventory when it does not affect the decision; a brief is not an implementation prompt.
+
+For any permitted delegated check, explicitly select the model and effort using the shared [cost policy](../../docs/cost-policy.md). Reserve economy for trivial low-risk lookups. A reader interpreting requirements needs at least standard.
 
 Check referenced APIs, requirement provenance and applicable behavioral contracts within the brief workflow. Compare consistency only where a claim is repeated across sections/documents, and recheck changed claims after fixes. Use design review for unresolved material design risk. Executor dry-run is conditional on a complex or ambiguous handoff, never mandatory for a simple brief. When the approved child workflow classifies implementation as AGENT EXECUTION, its dispatch policy controls: validate the brief for currency and sufficiency, then dispatch executor-agent; do not replace the executor based on a host self-completion judgment. The parent must not dispatch before approval. A delegated dry-run uses a read-only role with a reader brief, not executor-agent. Do not claim a check ran without actual output.
 

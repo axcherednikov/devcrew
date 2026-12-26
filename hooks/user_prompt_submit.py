@@ -85,6 +85,19 @@ def confirmation_digests(task_id, digest):
     }
 
 
+def turn_source_id(session, turn, project):
+    """Keep the original v2 identity across readers of the same turn."""
+    identity = {
+        "kind": "user_prompt_submit",
+        "session_id": session,
+        "turn_id": turn,
+        "project": project,
+    }
+    return hashlib.sha256(
+        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 def _event_identity(event, project):
     required = ("session_id", "turn_id")
     if any(not isinstance(event.get(key), str) or not event[key] for key in required):
@@ -102,10 +115,7 @@ def _event_identity(event, project):
         "turn_id": event["turn_id"],
         "project": str(project_path),
     }
-    identity_bytes = json.dumps(
-        provenance, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
-    source_id = hashlib.sha256(identity_bytes).hexdigest()
+    source_id = turn_source_id(event["session_id"], event["turn_id"], str(project_path))
     return source_id, raw_prompt, provenance
 
 
@@ -178,10 +188,10 @@ def _validate_capture_record(record, source_id):
         )
     ):
         raise ValueError("captured source provenance is invalid")
-    identity_bytes = json.dumps(
-        provenance, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
-    if hashlib.sha256(identity_bytes).hexdigest() != source_id:
+    if (
+        turn_source_id(provenance["session_id"], provenance["turn_id"], provenance["project"])
+        != source_id
+    ):
         raise ValueError("captured source identity does not match its provenance")
     if not isinstance(record.get("sha256"), str) or not re.fullmatch(
         r"[0-9a-f]{64}", record["sha256"]

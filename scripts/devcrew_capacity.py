@@ -10,6 +10,7 @@ import tempfile
 import uuid
 from typing import Any
 
+import devcrew_cost
 import devcrew_dispatch
 import devcrew_fs as fs
 
@@ -198,6 +199,8 @@ def report(project_root: str, report_data: Any) -> dict[str, Any]:
         )
     except devcrew_dispatch.DispatchError as exc:
         raise CapacityError(str(exc)) from None
+    if "launch" in issued:
+        raise CapacityError("DISPATCH_PROTOCOL_REQUIRED: use dispatch observe or recover")
     path = _session_file(project, task_id, create=normalized["STATUS"] == "AGENT_CAPACITY_BLOCKED")
     if path.exists():
         try:
@@ -288,6 +291,29 @@ def report(project_root: str, report_data: Any) -> dict[str, Any]:
     return blocker
 
 
+def validate_saved_route(route):
+    role = route["ROLE"]
+    if route["MODEL_CLASS"] != "economy" and devcrew_cost.trivial_only(route["RESOLVED_MODEL"]):
+        raise CapacityError(f"AGENT_RUNTIME_REQUIRED: saved {role} model conflicts with policy")
+    if role == "executor":
+        expected = devcrew_cost.executor_profile(
+            route["IMPLEMENTATION_COMPLEXITY"], route["RISK"], route["SELECTION_REASON"]
+        )
+        if expected != (route["MODEL_CLASS"], route["REASONING_EFFORT"], route["SELECTION_REASON"]):
+            raise CapacityError("AGENT_RUNTIME_REQUIRED: saved executor conflicts with policy")
+    if role != "reviewer":
+        return
+    if route["MODEL_CLASS"] != "strong":
+        raise CapacityError("AGENT_RUNTIME_REQUIRED: saved reviewer model conflicts with policy")
+    expected = devcrew_cost.reviewer_effort(
+        route["REVIEW_COMPLEXITY"], route["RISK"], route["SELECTION_REASON"]
+    )
+    if route["REASONING_EFFORT"] != expected:
+        raise CapacityError(
+            "AGENT_RUNTIME_REQUIRED: saved reviewer effort conflicts with policy; resolve a fresh review route"
+        )
+
+
 def resume(project_root: str, task_id: str, *, host_initiated: bool) -> dict[str, Any]:
     """Return one saved role selection for an explicit manual host resume."""
     task_id = _task_id(task_id)
@@ -314,6 +340,7 @@ def resume(project_root: str, task_id: str, *, host_initiated: bool) -> dict[str
     if role not in ROLES:
         raise CapacityError("capacity receipt has an invalid requested role")
     route, dispatch = _prepared(blocker.get("PREPARED"), role)
+    validate_saved_route(route)
     # The original issuance attests the selected model and capability. Never
     # resume an edited blocker or infer eligibility from a model identifier.
     identity = blocker.get("DISPATCH_IDENTITY")
@@ -331,7 +358,9 @@ def resume(project_root: str, task_id: str, *, host_initiated: bool) -> dict[str
             project, report, store_path=dispatch_receipt_path(project, task_id)
         )
     except devcrew_dispatch.DispatchError as exc:
-        raise CapacityError(str(exc)) from None
+        raise CapacityError(
+            f"saved {role} model or payload conflicts with the issued dispatch: {exc}"
+        ) from None
     if identity != issued["IDENTITY"]:
         raise CapacityError("INVALID_DISPATCH_ROUTE: saved dispatch identity differs from issuance")
     # Do not regenerate routing or prior stages here. The host makes one spawn call.

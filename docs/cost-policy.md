@@ -2,15 +2,20 @@
 
 For native collaboration-agent waits, use the shared [bounded waiting procedure](../skills/devcrew-task/references/agent-waiting.md). Virtual-time wake counts are simulation only; actual-run observations use the coordinator's existing useful waiting activity, and token telemetry remains `UNKNOWN` without a trustworthy runtime measurement.
 
-Select work → required capability → available runtime model. Cost is measured
-for the whole task: stronger planning can cost less than an inadequate solution,
-reimplementation and repeated review. No numeric cost formula is needed.
-`economy` remains the default project `cost_mode`; `balanced` and `quality` are
-accepted for compatibility and do not override the independent routing axes or
-reduce review requirements. `scripts/devcrew_cost.py` implements this policy.
-Spend strong-model tokens on decisions, architecture, systemic replanning and
-independent review. Use a bounded model for implementation, tests and local fixes;
-optimize the total cost of a sound task outcome, not one call in isolation.
+The coordinator chooses the least expensive available model expected to finish the
+assignment reliably, including the cost of mistakes, retries and review. Use the
+current host model inventory (for example `list_agent_models`), its descriptions,
+supported efforts, project evidence and the accepted plan. Do not copy model IDs
+from examples, assume the newest generation is best, or infer prices from names.
+When price data is unavailable, use relative suitability and cost evidence only.
+Never claim measured savings without telemetry. `economy` remains the default project
+`cost_mode`. Legacy `balanced` and `quality` modes retain the same safety rules.
+
+Apply this policy to **every delegated role**, including specialist agents, brief
+checks and replacement contexts. Explicitly pass model, effort and
+`fork_turns="none"`. Never inherit the coordinator model by omission. Keep the
+user's running coordinator and DIRECT boundary unchanged. Only dispatch when
+the owning workflow requires it or the work warrants a separate context.
 
 ## Independent assessments
 
@@ -22,54 +27,47 @@ optimize the total cost of a sound task outcome, not one call in isolation.
 | REVIEW_COMPLEXITY | ROUTINE: obvious implementation. NORMAL: ordinary nontrivial review. COMPLEX: difficult independent correctness analysis. |
 | RISK | LOW: limited, reversible impact. MEDIUM: material behavior/contracts with bounded recovery. HIGH: money, security/auth, tenant isolation, concurrency, critical state transitions or risky data migration. |
 
-Risk determines protective checks, review depth and reviewer effort. Risk alone
-never increases decision complexity, planner effort, or executor model/effort.
-A known local payment fix is NORMAL decision + HIGH risk. A payment bug with
-unresolved linked transitions/retries/late events is HARD + HIGH. Designing a new versioned file format with interdependent compatibility rules
-and competing recovery strategies can warrant DEEP planning. The facts about the technical
-choice determine complexity; size and risk labels alone do not imply DEEP.
+Risk determines protective checks and review depth. Risk alone does not require
+deeper planning or premium execution. A clear plan can make implementation
+simpler, but a short prompt or small diff does not make business logic trivial.
 
-| Work | Required capability / effort |
-|---|---|
-| Simple / complex coordinator | strong / low or medium |
-| ROUTINE / NORMAL / HARD planner | strong / low, medium, high respectively |
-| DEEP planner | deep / high, with an explicit strong / high fallback |
-| NORMAL / COMPLEX AGENT EXECUTION executor | bounded / medium |
-| Explicit mechanical bounded executor | bounded / low |
-| Routine / normal / complex reviewer | strong / low, medium, high |
-| HIGH risk reviewer | strong / high |
-| Bounded factual research | bounded / low or medium |
-| Research requiring independent complex inference | strong or deep / high |
+| Work | Class / effort | Selection rule |
+|---|---|---|
+| Simple / complex coordinator | strong / low or medium | Only for a delegated coordinator |
+| ROUTINE / NORMAL / HARD planner | strong / low, medium, high | Skip redundant planning when the workflow permits |
+| DEEP planner | deep / high | Linked design decisions with expensive mistakes |
+| Explicit low-risk MECHANICAL executor | economy / low | Exact edit, no inference, deterministic check |
+| NORMAL executor | standard / medium | Includes substantive tests and local fixes |
+| COMPLEX executor | strong / high | Algorithms, concurrency, transformations, difficult legacy work |
+| Routine / normal / complex reviewer | strong / medium, high, high | Independent review, always high for HIGH risk |
+| Explicit low-risk ROUTINE research | economy / low | Exact lookup, literal comparison or running a specified check |
+| NORMAL / HARD / DEEP research | standard / medium, strong / high, deep / high | Assess the inference needed, default to NORMAL |
 
-An already-running coordinator cannot necessarily change its own model. Select
-its route before session start when supported; otherwise record the limitation.
-Planner and reviewer are selected independently. A sound accepted plan avoids
-redundant planning; an absent or insufficient plan requires the existing
-AGENT EXECUTION planner stage. This policy does not alter DIRECT or dispatch
-semantics, agent counts, workspace ownership or fan-out.
+**Luna is restricted to trivial work** even if a snapshot lists other capabilities.
+Economy requires explicit MECHANICAL execution or ROUTINE research and LOW risk.
+A higher-risk mechanical edit or lookup uses standard/medium. A missing complexity
+never opts into economy. Classify specialist assignments by their actual work:
+file enumeration and running an exact test command can be trivial, while interpreting
+failures, checking claims, writing tests, summarizing tradeoffs, API analysis and
+reviewing designs require independent judgment. Use the research scale for
+specialist analysis. A role name alone never justifies deep execution.
 
-Every production executor must advertise the bounded capability and the requested
-effort. Complexity, risk and retries never escalate executor capability. Every reviewer
-must advertise the strong capability and the requested effort. A model may qualify
-for more than one role. Always start the reviewer in a fresh, independent context.
-If the required capability or effort is unavailable, block that dispatch.
+For a valid plan with a demonstrated local implementation difficulty, pass
+`escalation_reason: "implementation_difficulty"` on the executor request
+for strong/high. The CLI equivalent is `--escalation-reason` on
+`ordinary issue-dispatch` or `cost-route`. The latter accepts
+`--implementation-complexity COMPLEX` for deep execution. The older runtime
+field `executor_escalation` is an alias. Conflicting reasons are invalid. A COMPLEX slice with a specific need for deep reasoning can use
+`complex_algorithm`, `concurrency_implementation`, `heavy_legacy_refactor` or
+`complex_data_transformation` for deep/high. Record concrete evidence, expected
+benefit and cost in the coordinator's assessment. Do not require a failed cheap
+attempt. Risk, planner depth, retries and repeated failures alone never promote
+an executor. Use a fresh route when the workflow permits a new dispatch.
 
-Project role templates inherit the host's model and supply initial effort defaults.
-Owners can configure a local model pin. Synchronization removes superseded package
-defaults and preserves user overrides. Start a new session to load the updated roles.
-A manual capacity retry uses the exact issued route and payload of the original
-attempt. A new model selection requires a fresh route.
-
-When execution exposes a problem, route by cause within the accepted plan: `PLAN_INSUFFICIENT` returns to the decision/planner stage;
-`TASK_TOO_LARGE` returns to coordination/planning for smaller slices;
-`LOCAL_IMPLEMENTATION_DIFFICULTY` stays with the executor while it is
-local and within the accepted plan. A material new decision or disproved plan
-assumption requests replan. Local review fixes remain with the executor within the
-shared [loop guard](../skills/devcrew-task/references/loop-guard.md); repeated
-failure requires evidence-backed assessment of progress and proportionate cost,
-not an automatic owner question or model escalation. A first systemic
-review finding uses the existing planner/replan protocol. Do not change that
-protocol's receipt classification or semantics.
+`PLAN_INSUFFICIENT` returns to planning. `TASK_TOO_LARGE` calls for decomposition.
+`LOCAL_IMPLEMENTATION_DIFFICULTY` stays with the executor role within a valid plan.
+A disproved material assumption requires replan. Apply the shared
+[loop guard](../skills/devcrew-task/references/loop-guard.md) to repairs.
 SYSTEMIC_REPLAN/TECHNICAL_REPLAN selects planner (at least HARD), then returns
 the accepted plan to an independently selected executor. The route API accepts
 `task_class=REPLAN_REQUEST` only for the technical decision dispatch after the
@@ -79,35 +77,35 @@ remain with the owner.
 
 ## Runtime snapshot and route record
 
-Pass an explicit snapshot from the active tool schema/authoritative runtime
-observation. Use the identifiers reported by that host. The identifiers below illustrate the
-snapshot schema. Replace them with real runtime observations:
+The coordinator supplies a fresh snapshot for each dispatch. Python validates the
+selection and never probes or launches a model. Include only observed IDs,
+supported efforts, defensible capabilities and confirmed role controls. Example
+with illustrative IDs:
 
 ```json
 {
   "models": [
-    {"id": "example-bounded", "capabilities": ["bounded"], "efforts": ["low", "medium"]},
-    {"id": "example-strong", "capabilities": ["strong"], "efforts": ["low", "medium", "high"]},
-    {"id": "example-deep", "capabilities": ["deep", "strong"], "efforts": ["high"]}
+    {"id": "quick", "capabilities": ["economy"], "efforts": ["low"], "cost_rank": 1},
+    {"id": "general", "capabilities": ["standard", "strong"], "efforts": ["low", "medium", "high"], "cost_rank": 2},
+    {"id": "specialist", "capabilities": ["deep"], "efforts": ["high"], "cost_rank": 3}
   ],
+  "preferred_models": {"executor": "general", "reviewer": "general"},
   "explicit_model_effort": true,
   "generic_available": true,
-  "roles": {
-    "executor-agent": {"available": true, "supports_overrides": false,
-                       "model": "example-strong", "reasoning_effort": "high"}
-  }
+  "roles": {"executor-agent": {"available": true, "supports_overrides": false}}
 }
 ```
 
-Only list actually available models and suitable capability classes. Optional
-integer `priority` ranks suitability within a capability tier (higher first).
-Among equally ranked models the host's inventory order breaks ties. For planning
-and research the resolver may use another suitable tier, marking it `FALLBACK`.
-Executor and reviewer require their own capability class. Their role, effort and
-fresh-context requirements remain in force across retries and cost modes.
-Unsupported requested effort or absent capability produces `BLOCKED`, not a
-silent downgrade. A missing snapshot gives `RUNTIME_REQUIRED` and a null
-resolved model.
+Optional `preferred_models` maps `executor`, `reviewer`, `planner`, `coordinator`
+or `research` to coordinator choices for this dispatch. An unavailable or ineligible choice blocks the route. Otherwise select
+the first supported class, then lower nonnegative `cost_rank`, higher integer
+`priority`, then snapshot order. Unranked candidates follow ranked ones.
+Legacy `bounded` means economy only. Standard may use strong, economy may use
+standard, and deep may use strong with the requested effort. A
+different class produces `FALLBACK`. Deep-capable models are excluded from
+automatic non-deep selection. An explicit choice can use a deep-capable model for strong work only if it also has strong capability. Never lower effort or silently downgrade review.
+No eligible model yields `BLOCKED`. A missing snapshot yields `RUNTIME_REQUIRED`.
+Malformed input is a validation error.
 
 Every route records `ROLE`, `TASK_CLASS`, `COORDINATION_COMPLEXITY`,
 `DECISION_COMPLEXITY`, `IMPLEMENTATION_COMPLEXITY`, `REVIEW_COMPLEXITY`, `RISK`,
@@ -134,11 +132,24 @@ evaluations. Exit 2 indicates invalid input or an unresolved route. The legacy
 but without a runtime snapshot its result is an unresolved policy recommendation.
 Use the snapshot-aware command for dispatch preparation.
 
-Use `devcrew_context.routed_spawn` for a bounded initial dispatch,
-`reviewer_spawn` for review, or `prepare_handoff` for a replacement. These build
-payloads only; the coordinator actually calls the host's `spawn_agent` with the
-returned `model` and `reasoning_effort` and `fork_turns="none"`. They fail before
-producing a payload when no explicit route can be honored. Every returned
+For specialist assignments outside the planner, executor and reviewer gates, call
+`devcrew_context.specialist_spawn("api_check", "Compare the response fields", "api-analyst", runtime, decision_complexity="NORMAL", risk="low")`.
+Select the research class by the work and use `preferred_models.research` for a
+specific choice. The helper supplies the shipped role contract, selects typed or
+generic transport and returns an explicit `spawn` with `fork_turns="none"`.
+The host submits that exact payload once and records the observed agent ID and
+effective settings with the findings. Check them with `confirm_route`. An
+`ADVISORY_ONLY` payload has no lifecycle claim or receipt and cannot satisfy
+a planner, writer, or review gate. Preserve role permissions and authorization
+requirements. Only explicit user authorization for GitHub PR or GitLab MR publication permits
+`publication_authorized=True` for `gitlab-commenter`.
+
+Use `devcrew_context.routed_spawn` for formal planning,
+`reviewer_spawn` for review, or `prepare_handoff` for a replacement. The builders issue assignments without starting an agent. Follow the
+[agent launch protocol](runtime-contract.md#agent-launch-protocol). Only a fresh
+`SPAWN_ONCE` from `dispatch claim` permits one host call with the returned
+arguments, including explicit model, effort and `fork_turns="none"`.
+Use `routed_task_spawn` for a formal executor and `ordinary issue-dispatch` for ordinary lifecycle roles. Every returned
 message contains the route record. The builders validate the route against the
 current snapshot, preventing stale or manually substituted model settings.
 
@@ -148,19 +159,25 @@ root in the exact generic or typed executor contract. It equals PROJECT_ROOT
 by default; only an explicit user request permits a separate worktree. Task
 worktrees do not need copied role files or a separate sync before dispatch.
 
-The host runtime calls `spawn_agent`; these Python payload builders cannot
-catch its runtime exceptions. After the call, the host reports the observed
-result through the capacity postflight contract. A confirmed exact thread-limit
+Record the observed host outcome with `dispatch observe`. After interruption,
+use `dispatch recover`. Reconcile uncertain outcomes before retrying. A definite
+capacity rejection requires new evidence that capacity is available. It cannot
+justify a model downgrade or a duplicate launch.
+
+For a legacy formal assignment only, report the observed result through the
+[legacy capacity contract](runtime-contract.md#legacy-agent-capacity-postflight). A confirmed exact thread-limit
 rejection blocks the current role. It does not trigger model/effort escalation,
 another-role fallback, automatic retry, or task-worktree mutation. Manual
-resume uses the saved route and is one explicit host spawn attempt.
+resume rechecks the saved route against the issued payload and permits one
+explicit host spawn attempt. A stale executor class or reviewer effort requires
+a fresh route when the workflow allows a new assignment.
 
-TOML contains a role contract and safe defaults. Explicit spawn routing takes
+Shipped TOMLs contain role contracts without model or effort pins. Sync removes managed defaults and preserves local overrides. Start a fresh session after migration. Explicit spawn routing takes
 precedence only if the runtime confirms override support. A matching pinned
 role is usable; a conflicting or unavailable typed role requires a generic
 spawn with the exact supplied `role_contract` and explicit model/effort. If
 that is unavailable, report `AGENT_RUNTIME_REQUIRED`. Never silently preserve
-a conflicting role default. For example, a high-effort local pin cannot silently replace a medium-effort route. No role TOML is migrated by routing.
+a conflicting role default. Local overrides cannot replace the selected route. No role TOML is migrated by routing.
 
 A prepared payload has `ROUTE_APPLIED=false`, even when parameters are explicit.
 After dispatch, `confirm_route(selection, observation)` compares runtime's
@@ -190,7 +207,7 @@ review the changed semantic diff; a mechanical formatting or metadata fix with
 no semantic change needs only affected deterministic checks and a recorded
 comparison of the semantic diff.
 
-Use targeted RED/GREEN tests while implementing. Every candidate/final commit, including a `LOCAL_FIX` replacement, requires a fresh successful full test suite on the current tree. Run every ordered verification binding before candidate creation; do not defer the full suite. DevCrew does not classify targeted checks. Store evidence against the exact tree and reject stale or failed records.
+Apply the [Targeted Testing & Resource Policy](../skills/devcrew-task/references/targeted-testing.md) throughout implementation, review and repair. Share one worker budget across agents and serialize heavy checks. Reuse valid evidence where allowed. Record reasons for repeats and expansions. Require fresh successful records for all ordered bindings on the exact tree.
 
 Store full command logs in `run-check` evidence. Use `check-summary --record`
 for command, exit code, final line, failure tail and paths; inspect further

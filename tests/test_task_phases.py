@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from devcrew_test_helpers import fixture_coverage
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import devcrew_context
@@ -50,6 +52,9 @@ def plan(mode="SINGLE_PHASE"):
                 "index": 0,
                 "verification": phase["verification"][0],
                 "argv": ["project-test", phase["phase_id"]],
+                "coverage": fixture_coverage(
+                    phase["owned_scope"], ["project-test", phase["phase_id"]]
+                ),
             }
         ]
     return {
@@ -110,13 +115,19 @@ class PhaseManifestTests(unittest.TestCase):
             "models": [
                 {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]},
                 {
-                    "id": "strong-test",
+                    "id": "work-model",
+                    "capabilities": ["standard"],
+                    "efforts": ["low", "medium"],
+                },
+                {
+                    "id": "review-model",
                     "capabilities": ["strong"],
                     "efforts": ["low", "medium", "high"],
                 },
             ],
             "roles": {"planner-agent": {"available": True, "supports_overrides": True}},
             "generic_available": True,
+            "dispatch_protocol": 1,
             "explicit_model_effort": True,
         }
         prepared = devcrew_context.routed_spawn(
@@ -860,6 +871,9 @@ class PhaseManifestTests(unittest.TestCase):
                         "status": "passed",
                         "log_sha256": "verified",
                         "command": contract["verification_bindings"][0]["argv"],
+                        "local_check": {
+                            "coverage": contract["verification_bindings"][0]["coverage"]
+                        },
                         "timeout_seconds": 300,
                         "idle_timeout_seconds": None,
                         "environment_sha256": contract["verification_environment_sha256"],

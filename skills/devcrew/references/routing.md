@@ -51,6 +51,6 @@ Technical uncertainty is normally resolved by targeted repository evidence after
 
 For `IMPLEMENT → HANDOFF`, complete the requested implementation and verification first; create handoff only from confirmed results. For `REVIEW → HANDOFF`, use confirmed review evidence; any blocking finding yields `HANDOFF_BLOCKED`, never a successful completion claim. An ordinary implementation or review does not trigger handoff automatically.
 
-Follow the shared [cost policy](../../../docs/cost-policy.md): use a bounded model at low effort for ordinary classification; use medium only for genuine routing ambiguity. No model or high effort is mandatory for routing. Do not spend delegated-agent budget to classify a routine request. Model escalation and risk-specific review belong to the selected owner workflow.
+Follow the shared [cost policy](../../../docs/cost-policy.md): reserve economy/low for trivial classification and use standard/medium for genuine routing ambiguity. No model or high effort is mandatory for routing. Do not spend delegated-agent budget to classify a routine request. Model escalation and risk-specific review belong to the selected owner workflow.
 
 Changes to this canonical policy require evidence from repeated routing errors or a contract gap. One mistake is a candidate for investigation, not authority to change policy; use the existing `POLICY_CANDIDATE` mechanism in DevCrew retro guidance.

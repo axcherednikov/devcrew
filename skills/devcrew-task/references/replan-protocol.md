@@ -46,7 +46,7 @@ For executor difficulty, preserve the existing receipt classifications:
 `PLAN_INSUFFICIENT` is a material gap and returns `REPLAN_REQUEST` for
 decision/planner; `TASK_TOO_LARGE` returns to coordination/planning to split
 the work into bounded implementation slices; `LOCAL_IMPLEMENTATION_DIFFICULTY` stays
-with the executor while it remains within the accepted plan, and returns
+with the executor role while it remains within the accepted plan, and returns
 `REPLAN_REQUEST` only if continuing requires a material technical decision.
 Independent first `LOCAL_FIX` findings can remain executor work within one bounded correction. Further confirmed technical errors may be corrected autonomously with an evidence-backed continuation assessment: what was learned, bounded next action, expected result/check and proportionate cost. A shared invalid seam is `SYSTEMIC_REPLAN`; recurrence following a correction is not by itself a loop or an owner question.
 
@@ -62,7 +62,7 @@ Preserve one bounded impact inventory and reuse
 it for one closure pass followed by one independent review; do not restart the
 inventory for each analogous symptom.
 
-Every candidate/final commit, including a `LOCAL_FIX` replacement, requires a fresh successful full test suite on the current tree. Developers may run targeted checks during implementation; DevCrew does not classify or prove targeted coverage. A systemic replan may broaden checks only when its impact inventory identifies the affected surface.
+Under [targeted testing](targeted-testing.md), rerun only failed and related tests for `LOCAL_FIX`. Preserve fresh evidence for every mandatory gate. Return changed impact to the planner before broadening a frozen plan. A replacement candidate alone does not justify full regression. A systemic replan may broaden checks only when its impact inventory identifies the affected surface.
 
 ## Coordinator classification and recipient
 
@@ -70,7 +70,7 @@ Classify by root cause, using supplied evidence:
 
 | Classification | Meaning | Next recipient/action |
 | --- | --- | --- |
-| `LOCAL_FIX` | Accepted plan and seam remain valid; a bounded implementation defect remains. | In AGENT EXECUTION, return the finding to the same executor for correction, then rerun affected checks and independent review. In DIRECT, the host may make the local correction. |
+| `LOCAL_FIX` | Accepted plan and seam remain valid; a bounded implementation defect remains. | In AGENT EXECUTION, dispatch the executor role for the current repair cycle, then rerun affected checks and independent review. In DIRECT, the host may make the local correction. |
 | `TECHNICAL_REPLAN` | Acceptance and owner decisions remain fixed, but a material technical assumption, seam, ownership, state transition, storage/dependency choice, external technical contract, or strategy is invalid. | Dispatch internal `decision-agent` with bounded context. A first engineering decision does not require a user question unless the loop guard has fired. |
 | `OWNER_DECISION_REQUIRED` | Viable outcomes differ in product/business behavior, external contract, confirmed owner decision, acceptance, or authorization. | Ask the user/owner the specific unresolved choice; do not dispatch the executor to choose. Use `devcrew-brief` only for genuine requirements or product uncertainty, not routine technical replans. |
 
@@ -98,7 +98,7 @@ TECHNICAL_DECISION: <evidence-backed choice and rationale>
 EXECUTOR_STEPS: <bounded implementation steps>
 ACCEPTED_SCOPE: <owned paths/behavior>
 UNCHANGED_SCOPE: <confirmed boundaries>
-REQUIRED_VERIFICATION: <observable acceptance checks>
+REQUIRED_VERIFICATION: <impact, dependencies, justified selectors, worker limit, mandatory gates and CI coverage>
 OPEN_OWNER_DECISIONS: <none or concrete blocking questions>
 EVIDENCE_REFS: <file:line/test references>
 ```
@@ -117,7 +117,7 @@ UPDATED_DECISION: <bounded technical decision>
 UPDATED_PLAN: <bounded executor steps>
 AFFECTED_SCOPE: <paths/behavior>
 UNCHANGED_SCOPE: <still-valid paths/behavior>
-REQUIRED_VERIFICATION: <checks for affected scope>
+REQUIRED_VERIFICATION: <affected scope, changed risks, selector rationale, worker limit, mandatory gates and CI coverage>
 ```
 
 ```text

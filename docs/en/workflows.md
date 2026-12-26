@@ -21,7 +21,13 @@ A bounded fix with a clear contract and a deterministic check can run directly. 
 
 Formal phased tasks bind a verified file or attachment with `phase source-bind`. If the task originates in chat, the alternative is a structured, user-confirmed Intent Contract. Review its goal, requirements, acceptance and non-goals before confirming the digest. The host supplies `--intent-assessment` when initializing a schema-v2 phase. A prompt digest alone cannot supply the original request. At the end, a fresh reviewer checks the candidate against the bound source; `phase resume` reports `TASK_DONE` only after all required evidence is valid. [Runtime reference](../runtime-contract.md#original-intent-and-task-completion)
 
+Before starting a graph phase, autopilot checks which task covers each requirement. At phase close it walks the agreed user journey. If an agent launch is interrupted, reconcile the saved assignment with the host record before retrying. An unknown outcome can mean the first agent is still running. See the [launch protocol](../runtime-contract.md#agent-launch-protocol).
+
 ## Review and verify
+
+DevCrew selects checks for the changed behavior and its dependencies. The [Execution Controller](../runtime-contract.md#execution-controller) serializes heavy local checks across sessions with a shared default budget of two workers. Checks run without an extra DevCrew prompt. Host permissions still apply. The report distinguishes configured limits from enforced limits and local results from CI.
+
+A review traces the change, explores realistic failure paths and rechecks conclusions. It separates release blockers, other findings and evidence gaps. A repeat review revisits earlier findings and checks for regressions in the repair. QA links each requirement to an observation or explains why it remains unverified.
 
 For a review, identify the target: “Review the staged diff” or “Review this PR against its base.” Expect findings with a file, a reachable scenario and the consequence. External comments require an explicit request. For a QA run, identify a local test service and a specific user flow. Use synthetic data. Browser actions require host support; reading an existing QA report reads saved evidence.
 

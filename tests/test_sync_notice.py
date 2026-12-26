@@ -145,7 +145,7 @@ class SyncNotice(unittest.TestCase):
     def test_local_overrides_are_disclosed_and_next_sync_notifies(self):
         self.assertIsNotNone(notice.notification(self.project, self.data))
         role = self.project / ".codex/agents/decision-agent.toml"
-        role.write_text('model = "local-model"\n' + role.read_text())
+        role.write_text(role.read_text() + '\nmodel = "local-model"\n')
         self.assertIsNone(notice.notification(self.project, self.data))
         self.cli("sync")
         message = notice.notification(self.project, self.data)

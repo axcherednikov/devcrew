@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import deque
 from pathlib import Path
 
 MODES = ("economy", "balanced", "quality")
 RISKS = ("low", "medium", "high")
-IMPLEMENTATION_REASONS = (
+MODEL_CLASSES = ("economy", "standard", "strong", "deep")
+DEEP_EXECUTION_REASONS = (
     "complex_algorithm",
     "concurrency_implementation",
     "heavy_legacy_refactor",
     "complex_data_transformation",
+)
+EXECUTOR_ESCALATIONS = ("implementation_difficulty", *DEEP_EXECUTION_REASONS)
+IMPLEMENTATION_REASONS = EXECUTOR_ESCALATIONS + (
     "complex_implementation",
     "repeated_failure",
 )
@@ -65,44 +70,95 @@ def runtime_models(runtime):
         if (
             not isinstance(capabilities, list)
             or not capabilities
-            or any(value not in ("bounded", "strong", "deep") for value in capabilities)
+            or any(value not in (*MODEL_CLASSES, "bounded") for value in capabilities)
         ):
-            raise ValueError("model capabilities must contain bounded, strong or deep")
+            raise ValueError("invalid model capability")
         if (
             not isinstance(efforts, list)
             or not efforts
-            or any(
-                value not in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
-                for value in efforts
-            )
+            or any(not isinstance(value, str) or not value.strip() for value in efforts)
         ):
-            raise ValueError("model efforts must be recognized reasoning levels")
+            raise ValueError("model efforts must be nonempty strings")
+        if type(item.get("cost_rank", 0)) is not int or item.get("cost_rank", 0) < 0:
+            raise ValueError("model cost_rank must be a nonnegative integer")
         if type(item.get("priority", 0)) is not int:
             raise ValueError("model priority must be an integer")
         seen.add(model)
     return runtime["models"]
 
 
-def resolve_model(model_class, effort, runtime, *, allow_fallback=True):
+def trivial_only(model):
+    # Family restriction only. Neither availability nor capability follows from a name.
+    return bool(re.search(r"(?:^|[^a-z0-9])luna(?:$|[^a-z0-9])", model, re.I))
+
+
+def resolve_model(model_class, effort, runtime, *, role=None):
+    """Apply the coordinator's explicit choice or rank eligible models by relative cost."""
     models = runtime_models(runtime)
-    # Higher runtime priority represents observed suitability. The current
-    # host inventory order breaks ties between equally qualified candidates.
+    preferences = runtime.get("preferred_models", {}) if runtime is not None else {}
+    if not isinstance(preferences, dict) or any(
+        key not in ("executor", "planner", "coordinator", "reviewer", "research")
+        or not isinstance(value, str)
+        or not value.strip()
+        for key, value in preferences.items()
+    ):
+        raise ValueError("preferred_models must map routing roles to model ids")
+    preferred = preferences.get(role)
     tiers = {
-        "bounded": ("bounded", "strong", "deep"),
-        "strong": ("strong", "deep"),
+        "economy": ("economy", "standard"),
+        "standard": ("standard", "strong"),
+        "strong": ("strong",),
         "deep": ("deep", "strong"),
     }[model_class]
-    allowed_tiers = tiers if allow_fallback else (model_class,)
-    for capability in allowed_tiers:
-        candidates = [
-            item
-            for item in models
-            if capability in item["capabilities"] and effort in item["efforts"]
-        ]
+    for capability in tiers:
+        candidates = []
+        for item in models:
+            if preferred is not None and item["id"] != preferred:
+                continue
+            if effort not in item["efforts"]:
+                continue
+            if model_class != "economy" and trivial_only(item["id"]):
+                continue
+            capabilities = item["capabilities"]
+            # Older snapshots called trivial work bounded. Never infer standard from it.
+            if capability not in capabilities and not (
+                capability == "economy" and "bounded" in capabilities
+            ):
+                continue
+            if (
+                "deep" in capabilities
+                and model_class != "deep"
+                and not (preferred and model_class == "strong")
+            ):
+                continue
+            candidates.append(item)
         if candidates:
-            chosen = max(candidates, key=lambda item: item.get("priority", 0))
+            chosen = min(
+                candidates,
+                key=lambda item: (item.get("cost_rank", float("inf")), -item.get("priority", 0)),
+            )
             return chosen["id"], "RESOLVED" if capability == model_class else "FALLBACK"
     return None, "RUNTIME_REQUIRED" if runtime is None else "BLOCKED"
+
+
+def executor_profile(complexity, risk, escalation=None):
+    if escalation == "implementation_difficulty":
+        return "strong", "high", escalation
+    if escalation in DEEP_EXECUTION_REASONS:
+        if complexity != "COMPLEX":
+            raise ValueError("deep execution requires COMPLEX implementation")
+        return "deep", "high", escalation
+    if complexity == "MECHANICAL" and risk == "LOW":
+        return "economy", "low", "mechanical_implementation"
+    if complexity == "COMPLEX":
+        return "strong", "high", "complex_implementation"
+    return "standard", "medium", "normal_implementation"
+
+
+def reviewer_effort(complexity, risk, reason):
+    if risk == "HIGH" or reason == "repeated_failure":
+        return "high"
+    return "medium" if complexity == "ROUTINE" else "high"
 
 
 def route(
@@ -178,36 +234,43 @@ def route(
     elif role == "executor":
         value = values["implementation_complexity"] or "NORMAL"
         dimensions["IMPLEMENTATION_COMPLEXITY"] = value
-        # AGENT EXECUTION has a strict executor ceiling. Complexity, risk,
-        # escalation reasons, and retries route back through planning rather
-        # than selecting a stronger implementation model.
-        model_class, effort = "bounded", "low" if value == "MECHANICAL" else "medium"
-        reason = "mechanical_implementation" if value == "MECHANICAL" else "normal_implementation"
+        # Reassess the work explicitly. Retry count and planner depth are not promotions.
+        legacy = runtime.get("executor_escalation") if isinstance(runtime, dict) else None
+        if legacy is not None:
+            if legacy not in EXECUTOR_ESCALATIONS:
+                raise ValueError("invalid executor escalation")
+            if escalation_reason is not None and escalation_reason != legacy:
+                raise ValueError("conflicting executor escalation reasons")
+            escalation_reason = legacy
+        model_class, effort, reason = executor_profile(value, risk.upper(), escalation_reason)
     elif role == "reviewer":
         value = values["review_complexity"] or "NORMAL"
         dimensions["REVIEW_COMPLEXITY"] = value
         model_class = "strong"
-        effort = {"ROUTINE": "low", "NORMAL": "medium", "COMPLEX": "high"}[value]
         reason = {
             "ROUTINE": "routine_review",
             "NORMAL": "normal_review",
             "COMPLEX": "complex_review",
         }[value]
         if risk == "high":
-            effort, reason = "high", "high_risk_review"
+            reason = "high_risk_review"
         elif retry_stage == 3:
             if escalation_reason != "repeated_failure":
                 raise ValueError("review escalation requires a reason: repeated_failure")
-            effort, reason = "high", "repeated_failure"
+            reason = "repeated_failure"
+        effort = reviewer_effort(value, risk.upper(), reason)
     else:
-        value = values["decision_complexity"] or "ROUTINE"
+        value = values["decision_complexity"] or "NORMAL"
         dimensions["DECISION_COMPLEXITY"] = value
-        model_class = "deep" if value == "DEEP" else "strong" if value == "HARD" else "bounded"
-        effort = "low" if value == "ROUTINE" else "medium" if value == "NORMAL" else "high"
-        reason = "factual_research" if value in ("ROUTINE", "NORMAL") else "complex_inference"
-    model, status = resolve_model(
-        model_class, effort, runtime, allow_fallback=role not in ("executor", "reviewer")
-    )
+        model_class, effort, reason = {
+            "ROUTINE": ("economy", "low", "factual_research")
+            if risk == "low"
+            else ("standard", "medium", "standard_research"),
+            "NORMAL": ("standard", "medium", "standard_research"),
+            "HARD": ("strong", "high", "complex_inference"),
+            "DEEP": ("deep", "high", "complex_inference"),
+        }[value]
+    model, status = resolve_model(model_class, effort, runtime, role=role)
     return {
         "ROLE": role,
         "TASK_CLASS": task_class or role.upper(),
@@ -284,7 +347,7 @@ def review_action(
     return "review"
 
 
-def reusable_check(record, current_state, command):
+def reusable_check(record, current_state, command, *, scope_verified=False):
     """Caller must first validate record with verify-check; compare command and tree."""
     record_root = record.get("execution_root", record.get("cwd"))
     current_root = current_state.get("execution_root", current_state.get("cwd"))
@@ -296,7 +359,10 @@ def reusable_check(record, current_state, command):
         and record.get("git_head_before") == record.get("git_head")
         and record.get("worktree_fingerprint_before") == record.get("worktree_fingerprint_after")
         and record.get("git_head") == current_state.get("git_head")
-        and record.get("worktree_fingerprint_after") == current_state.get("worktree_fingerprint")
+        and (
+            scope_verified
+            or record.get("worktree_fingerprint_after") == current_state.get("worktree_fingerprint")
+        )
     )
 
 

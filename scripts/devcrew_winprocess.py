@@ -235,10 +235,10 @@ def terminate(group):
                 time.sleep(0.02)
 
 
-def attach(pid, *, persistent=False, resource_fd=None):
+def attach(pid, *, persistent=False, resource_fd=None, lease_fd=None):
     """Bind a suspended child (or a waiting test worker) to a new job."""
     access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA | PROCESS_TERMINATE
-    if persistent or resource_fd is not None:
+    if persistent or resource_fd is not None or lease_fd is not None:
         access |= PROCESS_DUP_HANDLE
     with _handle(_checked(_open_process(access, False, pid))) as proc:
         group = _creation(proc) << 32 | pid
@@ -249,14 +249,16 @@ def attach(pid, *, persistent=False, resource_fd=None):
                 raise OSError("the process job name is already in use")
             _set_kill_on_close(job, True)
             _checked(_assign(job, proc))
-            if resource_fd is not None:
+            for fd in (resource_fd, lease_fd):
+                if fd is None:
+                    continue
                 # Keep the original share-deny-write file object alive in the
                 # check child until it exits, including abrupt wrapper death.
                 remote = w.HANDLE()
                 _checked(
                     _duplicate(
                         _current_process(),
-                        msvcrt.get_osfhandle(resource_fd),
+                        msvcrt.get_osfhandle(fd),
                         proc,
                         ctypes.byref(remote),
                         0,
@@ -316,6 +318,17 @@ class Child:
             # Bounded intervals allow Python to deliver Ctrl+C to the caller.
             _wait(self.handle, max(1, int(remaining * 1000)))
         return self.returncode
+
+
+def restrict_current_process():
+    """Limit this isolated unittest worker to a single process in a nested job."""
+    with _handle(_checked(_create_job(None, None))) as job:
+        limits = ExtendedLimits()
+        limits.basic.flags = 0x8  # JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        limits.basic.active_processes = 1
+        _checked(_set_job(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)))
+        _checked(_assign(job, _current_process()))
+        # No kill-on-close here. The restriction persists while the worker lives.
 
 
 def _set_kill_on_close(job, enabled):
@@ -421,6 +434,7 @@ def spawn(
     *,
     persistent=False,
     resource_fd=None,
+    lease_fd=None,
     cwd=None,
     env=None,
     stdin=None,
@@ -435,7 +449,9 @@ def spawn(
         info = _create_suspended(argv, cwd, env, stdin, stdout, stderr, guard)
         with _handle(info.thread):
             child = Child(argv, info)
-            group, job = attach(child.pid, persistent=persistent, resource_fd=resource_fd)
+            group, job = attach(
+                child.pid, persistent=persistent, resource_fd=resource_fd, lease_fd=lease_fd
+            )
             try:
                 child.devcrew_group = group
                 if _resume(info.thread) != 1:

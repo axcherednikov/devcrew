@@ -36,6 +36,32 @@ class WindowsProcessTests(unittest.TestCase):
             timeout=35,
         )
 
+    def test_isolated_worker_cannot_create_another_process(self):
+        (self.root / "test_nested.py").write_text(
+            "import subprocess, sys, unittest\n"
+            "class Worker(unittest.TestCase):\n"
+            "    def test_limit(self):\n"
+            "        with self.assertRaises(OSError):\n"
+            "            subprocess.run([sys.executable, '-c', 'pass'])\n"
+        )
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                "-B",
+                str(SCRIPTS / "devcrew_local_runner.py"),
+                "unit",
+                "test_nested.Worker.test_limit",
+            ],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("DEVCREW_UNIT_COMPLETED", result.stdout)
+
     def test_run_check_timeout_stops_nested_processes(self):
         init = self.cli("init", "--project", self.root)
         self.assertEqual(init.returncode, 0, init.stderr + init.stdout)
@@ -51,6 +77,8 @@ class WindowsProcessTests(unittest.TestCase):
             self.root,
             "--name",
             "timeout",
+            "--reason",
+            "Verify descendant cleanup on timeout",
             "--timeout",
             "2",
             "--",
@@ -159,6 +187,8 @@ class WindowsProcessTests(unittest.TestCase):
                 str(self.root),
                 "--name",
                 "resource",
+                "--reason",
+                "Verify resource cleanup on owner death",
                 "--resource",
                 "database",
                 "--resource-dir",

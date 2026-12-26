@@ -106,7 +106,7 @@ class HandoffContract(unittest.TestCase):
         self.assertIn("completed verification", self.skill)
         self.assertIn("blocking review finding", self.skill)
         self.assertIn("must not generate one automatically", self.skill)
-        self.assertIn("Prefer a bounded model", self.skill)
+        self.assertIn("economy/low", self.skill)
         self.assertIn("do not fan out audience agents", self.skill)
 
     def test_review_and_fix_router_negatives_remain_distinct(self):

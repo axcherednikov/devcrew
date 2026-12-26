@@ -257,6 +257,7 @@ def prepare_executor_delivery(
             issued.get("WORKTREE_BINDING"),
             already_issued=True,
         )
+        _require_transport_mutable(issued)
         spawn, delivery = _file_delivery(issued, path)
         if "FILE_DELIVERY" not in issued:
             from devcrew_capacity import _session_file
@@ -313,6 +314,7 @@ def prepare_reviewer_delivery(
             issued.get("WORKTREE_BINDING"),
             already_issued=True,
         )
+        _require_transport_mutable(issued)
         spawn, delivery = _file_delivery(issued, path)
         if "FILE_DELIVERY" not in issued:
             from devcrew_capacity import _session_file
@@ -335,6 +337,11 @@ def prepare_reviewer_delivery(
         "identity": issued["IDENTITY"],
         "spawn_payload_sha256": delivery["spawn_sha256"],
     }
+
+
+def _require_transport_mutable(row):
+    if "launch" in row and row["launch"]["state"] != "PREPARED":
+        raise DispatchError("DISPATCH_TRANSPORT_FROZEN: launch already claimed")
 
 
 def _issued_spawn_payload(issued: dict, path: pathlib.Path) -> dict:
@@ -400,25 +407,11 @@ def _write(path: pathlib.Path, store: dict) -> None:
 
 
 def _locked(path: pathlib.Path):
-    class Lock:
-        def __enter__(self):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            lock_path = path.with_name(path.name + ".lock")
-            if fs.is_link(lock_path):
-                raise DispatchError("dispatch registry lock must not be a symlink")
-            flags = os.O_CREAT | os.O_RDWR
-            try:
-                self.fd = fs.open_regular(lock_path, flags, 0o600)
-                fs.lock(self.fd)
-            except OSError as exc:
-                raise DispatchError(f"cannot lock dispatch registry: {exc}") from None
-            return self
+    # Reentrant on this process/thread so launch journaling and receipt
+    # consumption can share one critical section and the existing lock inode.
+    from devcrew_ordinary import _task_lock
 
-        def __exit__(self, *_exc):
-            fs.unlock(self.fd)
-            os.close(self.fd)
-
-    return Lock()
+    return _task_lock(path)
 
 
 def issue_route(
@@ -504,6 +497,11 @@ def issue_route(
     )
     with _locked(path):
         store = _read(path)
+        from devcrew_launch import new_launch_fields, phase_position, reusable_route
+
+        record.update(new_launch_fields(intent["runtime"], derived, store["issued_routes"]))
+        if "launch" in record:
+            record["launch"]["phase_position"] = phase_position(project_root, task_id, role)
         matches = [
             item
             for item in store["issued_routes"]
@@ -532,6 +530,14 @@ def issue_route(
             raise DispatchError("ROUTE_ID has already been issued with a different dispatch")
         binding = _validate_authority(project_root, task_id, role, identity, spawn_payload)
         record["WORKTREE_BINDING"] = binding
+        # Include the derived source, phase and requirements. Route metadata
+        # appended after the final MODEL_ROUTE marker contains a fresh UUID.
+        assignment = spawn_payload["message"].rsplit("\nMODEL_ROUTE:", 1)[0]
+        prior = reusable_route(
+            store["issued_routes"], record, [intent, assignment], intent["runtime"]
+        )
+        if prior is not None:
+            return dict(prior)
         store["issued_routes"].append(record)
         _write(path, store)
     return record
@@ -667,6 +673,15 @@ def _require_independent_reviewer(
                 raise DispatchError("reviewer AGENT_ID has already been used for this task")
 
 
+def _check_quarantined_agent(store, agent_id):
+    from devcrew_reconcile import reject_quarantined_agent
+
+    try:
+        reject_quarantined_agent(store["issued_routes"], agent_id)
+    except ValueError as exc:
+        raise DispatchError(str(exc)) from exc
+
+
 def verify_historical_planner(
     project_root: str | pathlib.Path,
     receipt_id: str,
@@ -707,6 +722,7 @@ def verify_historical_planner(
                 "INVALID_DISPATCH_ROUTE: historical planner receipt is missing or ambiguous"
             )
         receipt = receipts[0]
+        _check_quarantined_agent(store, receipt.get("AGENT_ID"))
         issued_matches = [
             item
             for item in store["issued_routes"]
@@ -859,6 +875,7 @@ def verify_historical_executor(
                 "INVALID_DISPATCH_ROUTE: historical executor receipt is missing or ambiguous"
             )
         receipt = receipts[0]
+        _check_quarantined_agent(store, receipt.get("AGENT_ID"))
         issued_matches = [
             item
             for item in store["issued_routes"]
@@ -1123,6 +1140,10 @@ def record_spawn(
     with _locked(path):
         store = _read(path)
         issued = _issued_match(store, report, path)
+        from devcrew_launch import require_observed
+
+        _check_quarantined_agent(store, agent_id)
+        require_observed(issued, report)
         if role == "executor":
             _require_fresh_executor_context(
                 store,
@@ -1156,6 +1177,9 @@ def record_spawn(
         receipt["SPAWN_PAYLOAD_SHA256"] = issued["SPAWN_PAYLOAD_SHA256"]
         if "FILE_DELIVERY" in issued:
             receipt["DELIVERED_SPAWN_SHA256"] = report["SPAWN_PAYLOAD_SHA256"]
+        from devcrew_launch import mark_registered
+
+        mark_registered(issued, receipt, receipt["SPAWN_RECEIPT_ID"])
         store["receipts"].append(receipt)
         _write(path, store)
     return receipt
@@ -1215,6 +1239,7 @@ def record_executor_continuation(
     )
     with _locked(path):
         store = _read(path)
+        _check_quarantined_agent(store, agent_id)
         origin_matches = [
             row
             for row in store["receipts"]
@@ -1258,6 +1283,8 @@ def record_executor_continuation(
                 f"INVALID_EXECUTOR_CONTINUATION: origin receipt is invalid: {exc}"
             ) from None
         issued = _issued_match(store, report, path)
+        if "launch" in issued:
+            raise DispatchError("DISPATCH_PROTOCOL_REQUIRED: use a fresh claimed repair executor")
         if "FILE_DELIVERY" in issued:
             raise DispatchError(
                 "INVALID_EXECUTOR_CONTINUATION: file delivery requires a fresh spawn"
@@ -1495,6 +1522,7 @@ def verify_spawn(
     if len(matches) != 1:
         raise DispatchError("INVALID_DISPATCH_ROUTE: spawn receipt is missing or ambiguous")
     receipt = matches[0]
+    _check_quarantined_agent(store, receipt.get("AGENT_ID"))
     if receipt.get("CONTINUATION") is True:
         _verify_executor_continuation(
             store,

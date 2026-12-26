@@ -71,10 +71,9 @@ class SkillDoctorContractTests(unittest.TestCase):
         self.assertIn("skill-cache-not-source", self.evals)
         self.assertIn("skill-post-repair-verification", self.evals)
 
-    def test_bounded_models_and_no_automatic_live_eval(self):
-        self.assertIn("Prefer a bounded model", self.doctor)
-        self.assertIn("bounded/low", self.doctor)
-        self.assertIn("bounded/medium", self.doctor)
+    def test_cost_aware_and_no_automatic_live_eval(self):
+        self.assertIn("economy/low only for trivial lookups", self.doctor)
+        self.assertIn("standard/medium", self.doctor)
         self.assertIn("Do not start live/model evaluations automatically", self.doctor)
         self.assertIn("skill-cost-routing", self.evals)
 

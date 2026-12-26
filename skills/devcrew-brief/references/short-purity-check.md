@@ -1,5 +1,7 @@
 # Check the short brief for implementation details
 
+Use `economy` only for a low-risk literal marker search. Interpreting terminology requires at least `standard`. For delegation, select explicit model and effort under the [cost policy](../../../docs/cost-policy.md).
+
 Apply this check to the short brief intended for a product owner, issue tracker or other nontechnical audience. Technical details belong in the accompanying implementation brief when they do not explain an outcome the audience needs. Skip this check for a technical-only package.
 
 Compare the short brief with the project's vocabulary. In “use a file watcher with a 250 ms debounce,” the reader usually needs to know that a changed document refreshes automatically. If a specific refresh time is a confirmed requirement, keep that measurable expectation. For a developer-facing library, an option name may itself be the public feature. Determine who uses it before flagging it.

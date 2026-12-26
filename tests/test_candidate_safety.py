@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 import test_phase_candidate_commit as candidate_tests
+from devcrew_test_helpers import fixture_cli
 
 ROOT = candidate_tests.ROOT
 import devcrew_phase
@@ -229,7 +230,7 @@ class CandidateSafetyTests(unittest.TestCase):
                 [
                     sys.executable,
                     "-B",
-                    str(ROOT / "scripts/devcrew.py"),
+                    *fixture_cli(),
                     "run-check",
                     "--project",
                     str(f.host),
@@ -309,7 +310,7 @@ class CandidateSafetyTests(unittest.TestCase):
             [
                 sys.executable,
                 "-B",
-                str(ROOT / "scripts/devcrew.py"),
+                *fixture_cli(),
                 "run-check",
                 "--project",
                 str(f.host),
@@ -515,7 +516,7 @@ class CandidateSafetyTests(unittest.TestCase):
                     [
                         sys.executable,
                         "-B",
-                        str(ROOT / "scripts/devcrew.py"),
+                        *fixture_cli(),
                         "run-check",
                         "--project",
                         str(self.f.host),

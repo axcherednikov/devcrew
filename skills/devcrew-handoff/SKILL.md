@@ -7,6 +7,8 @@ description: "Prepare a read-only handoff for the user, QA, frontend or mobile d
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 Apply the shared [task readiness rule](../devcrew-task/references/task-readiness.md) when scoping the requested audience handoff; report only outcomes and checks supported by evidence.
 
 Prepare audience-specific delivery text for work that already has implementation evidence. This workflow is always read-only: it does not implement, fix, review, change criteria, create tasks/commits, or publish comments. Explicit `$devcrew-handoff` and router intent `HANDOFF` select this skill.
@@ -42,4 +44,4 @@ For client output, assert contract stability only after checking relevant public
 
 When requested with implementation, wait until `devcrew-task` or `devcrew-autopilot` has completed verification, then use only confirmed implementation and verification evidence. When requested after review, use confirmed review evidence; a blocking review finding returns `HANDOFF_BLOCKED`. Ordinary task/autopilot/review completion may offer handoff, but must not generate one automatically.
 
-Read evidence once and generate the requested audiences in this workflow; do not fan out audience agents. Prefer a bounded model under the shared [cost policy](../../docs/cost-policy.md): routine routing/read-only synthesis uses low effort, medium only for genuine ambiguity; high model/effort is not required.
+Read evidence once and generate the requested audiences in this workflow; do not fan out audience agents. Follow the shared [cost policy](../../docs/cost-policy.md). Use economy/low only for trivial lookups and standard/medium for ordinary synthesis.

@@ -13,6 +13,8 @@ failures; choosing a random writable directory does not fix them.
 
 The hook creates the runtime-supplied directory if needed. Missing or relative paths, symlinks and unwritable locations produce diagnostics. Start a trusted hook in Codex to check its environment.
 
+Local checks run independently of prompt capture and do not require `PLUGIN_DATA`.
+
 The former v1 hook queue stored the prompt for up to 24 hours; `mode: capture`
 then copied it into a permanent task snapshot. The repaired v2 queue stores
 metadata only and cannot serve as a verified source. Existing v1 queues and

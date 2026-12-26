@@ -22,6 +22,7 @@ import devcrew_capacity
 import devcrew_cost
 import devcrew_dispatch
 import devcrew_fs as fs
+import devcrew_testing
 import devcrew_worktree
 
 SCHEMA_VERSION = 1
@@ -74,6 +75,14 @@ class PhaseError(ValueError):
 
 def _fail(code: str, message: str):
     raise PhaseError(code, message)
+
+
+MAX_AUTOMATIC_CORRECTIONS = 8
+
+
+def check_correction_budget(count):
+    if count >= MAX_AUTOMATIC_CORRECTIONS:
+        _fail("LOOP_DETECTED", "automatic correction budget exhausted; retain history and evidence")
 
 
 def _loop_stop(phase: dict[str, Any]) -> dict[str, Any] | None:
@@ -1532,12 +1541,12 @@ def _source_snapshot_path(task_root: pathlib.Path, task_id: str, source_id: str)
 
 
 def _read_regular_bytes(
-    path: pathlib.Path, max_bytes: int, error_code: str
+    path: pathlib.Path, max_bytes: int, error_code: str, *, dir_fd: int | None = None
 ) -> tuple[bytes, os.stat_result]:
     """Read a bounded regular file without following symlinks or blocking on FIFOs."""
     flags = os.O_RDONLY
     try:
-        descriptor = fs.open_regular(path, flags)
+        descriptor = fs.open_regular(path, flags, dir_fd=dir_fd)
     except OSError as exc:
         _fail(error_code, f"cannot open saved source file safely: {exc}")
     try:
@@ -1975,6 +1984,7 @@ def _bind_ordinary_source_gap_locked(
         isinstance(item, dict)
         and item.get("cycle_id", 0) == current_cycle
         and not item.get("consumed")
+        and not devcrew_ordinary.settled_without_receipt(item)
         for item in ordinary.get("issued_dispatches", [])
     ):
         _fail("ORDINARY_SOURCE_GAP_WRITER_ACTIVE", "an issued ordinary route has no observed spawn")
@@ -3412,6 +3422,7 @@ def initialize_manifest(
     validated = validate_manifest(manifest, receipt, pathlib.Path(receipt["task_worktree_root"]))
     for phase in validated["phases"]:
         pin_verification(phase)
+        check_coverage(phase, required=True)
     _install_intent_assessment(validated, intent_assessment)
     validated = validate_manifest(validated, receipt, pathlib.Path(receipt["task_worktree_root"]))
     if any(phase["status"] != "PLANNED" or "evidence" in phase for phase in validated["phases"]):
@@ -3906,6 +3917,7 @@ def reapprove_pre_candidate(
     for key in clear_fields:
         target.pop(key, None)
     pin_verification(target)
+    check_coverage(target, required=not environment_only)
     if old.get("schema_version") == 2:
         if not environment_only:
             _install_intent_assessment(updated, intent_assessment, old=old)
@@ -4206,7 +4218,8 @@ def verification_bindings(verification: list[str], bindings: Any) -> list[dict[s
         if (
             not isinstance(item, dict)
             or not {"index", "verification", "argv"}.issubset(item)
-            or set(item) - {"index", "verification", "argv", "timeout", "idle_timeout"}
+            or set(item) - {"index", "verification", "argv", "timeout", "idle_timeout", "coverage"}
+            or (index != 0 and "coverage" in item)
             or type(item["index"]) is not int
             or item["index"] != index
             or item["verification"] != verification[index]
@@ -4247,6 +4260,19 @@ def _verification_digest(phase: dict[str, Any]) -> str:
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
+
+
+def check_coverage(phase, *, required=False):
+    bindings = phase.get("verification_bindings", [])
+    plan = bindings[0].get("coverage") if bindings else None
+    if plan is not None or required:
+        try:
+            return devcrew_testing.coverage(
+                plan, owned=phase["owned_scope"], mandatory=[item["argv"] for item in bindings]
+            )
+        except ValueError as exc:
+            _fail("CHECK_COVERAGE_REQUIRED", str(exc))
+    return None
 
 
 def pin_verification(phase: dict[str, Any]) -> None:
@@ -4293,6 +4319,12 @@ def match_verification(
             or type(data["idle_timeout_seconds"]) in (int, float)
         )
         and data.get("command") == binding["argv"]
+        and (
+            not contract.get("verification_bindings")
+            or "coverage" not in contract["verification_bindings"][0]
+            or data.get("local_check", {}).get("coverage")
+            == contract["verification_bindings"][0]["coverage"]
+        )
         and data.get("timeout_seconds") == binding["timeout"]
         and data.get("idle_timeout_seconds") == binding["idle_timeout"]
         and data.get("environment_sha256") == contract.get("verification_environment_sha256")
@@ -4327,6 +4359,8 @@ def _verify_acceptance_evidence(
     task_id: str,
     candidate: dict[str, Any],
     verifier,
+    *,
+    live=False,
 ) -> list[str]:
     if not isinstance(records, list) or not records:
         _fail(
@@ -4362,7 +4396,36 @@ def _verify_acceptance_evidence(
                 "STALE_ACCEPTANCE_EVIDENCE",
                 "approved checks are not fresh for the exact candidate commit and tree",
             )
+        if live and "local_check" in data:
+            try:
+                devcrew_testing.validate_current(data, task_root.resolve())
+                devcrew_testing.require_latest(_record, data, task_root.resolve())
+                if data["environment_sha256"] != environment_digest():
+                    raise ValueError("execution environment changed")
+            except (OSError, ValueError) as exc:
+                _fail("STALE_ACCEPTANCE_EVIDENCE", str(exc))
     return references
+
+
+def repair_delta(phase, task_root):
+    if not phase.get("active_local_fix"):
+        return None, set()
+    fix = phase["active_local_fix"]
+    previous = phase["review_cycles"][fix["cycle_id"] - 1]["candidate_commit"]
+    _candidate_evidence_seal(previous)
+    rejected = fix["rejected_candidate_sha"]
+    delta = set(
+        _git(
+            task_root, "diff", "--no-renames", "--name-only", "-z", rejected, strip_output=False
+        ).split("\0")
+    )
+    delta.update(
+        _git(
+            task_root, "ls-files", "--others", "--exclude-standard", "-z", strip_output=False
+        ).split("\0")
+    )
+    delta.discard("")
+    return delta, set(previous.get("closure_digests", []))
 
 
 def verify_evidence_records(
@@ -4383,6 +4446,7 @@ def verify_evidence_records(
     bindings = required_verification(phase) if phase is not None else []
     matched = set()
     references = []
+    observed = []
     for item in records:
         if not isinstance(item, str) or not item:
             _fail("INVALID_EVIDENCE_REFERENCE", "evidence record path must be non-empty")
@@ -4412,6 +4476,7 @@ def verify_evidence_records(
             matched.update(
                 i for i, binding in enumerate(bindings) if match_verification(data, binding, phase)
             )
+        observed.append(data)
         references.append(_validate_evidence_ref(reference))
     if len(references) != len(set(references)):
         _fail("DUPLICATE_PHASE_EVIDENCE", "evidence record paths must be unique")
@@ -4420,6 +4485,13 @@ def verify_evidence_records(
             "REQUIRED_CHECK_MISSING",
             "successful evidence does not cover the agreed commands and execution parameters",
         )
+    if current and phase is not None and check_coverage(phase) is not None:
+        plan = check_coverage(phase)
+        delta = repair_delta(phase, task_root)
+        try:
+            devcrew_testing.require_evidence(plan, observed, delta, host, execution, task_id)
+        except ValueError as exc:
+            _fail("CHECK_COVERAGE_MISSING", str(exc))
     return references
 
 
@@ -4645,6 +4717,8 @@ def executor_input(
             "verification": list(phase["verification"]),
             "instruction": "Fix only these findings in this phase and stop for fresh verification.",
         }
+        if plan := check_coverage(phase):
+            result["coverage"] = plan
         intent_context = _role_intent_context(manifest, current_id)
         if intent_context is not None:
             result["original_intent"] = intent_context
@@ -4670,6 +4744,8 @@ def executor_input(
         "do_not_change": list(phase.get("do_not_change", [])),
         "instruction": "Implement only this phase; stop at READY_FOR_CLOSE.",
     }
+    if plan := check_coverage(phase):
+        result["coverage"] = plan
     intent_context = _role_intent_context(manifest, current_id)
     if intent_context is not None:
         result["original_intent"] = intent_context
@@ -4985,6 +5061,24 @@ def review_target(manifest: dict[str, Any], phase_id: str) -> dict[str, Any]:
         "DO_NOT_CHANGE": list(phase.get("do_not_change", [])),
         "INSTRUCTION": "Review only the immutable candidate and relevant accepted task history. Read original sources independently and report any omitted obligation, even when the derived matrix appears complete.",
     }
+    prior = []
+    for cycle in phase.get("review_cycles", []):
+        review = cycle["review_report"]
+        prior.append(
+            {
+                "TARGET_SHA": review["target_sha"],
+                "FINDINGS": review["findings"],
+                "ADVISORIES": review.get("advisories", []),
+            }
+        )
+    if prior:
+        result["PRIOR_REVIEWS"] = prior
+    if plan := check_coverage(phase):
+        result["COVERAGE"] = plan
+        result["PLANNED_EVIDENCE"] = [
+            {"record": ref, "sha256": checksum}
+            for ref, checksum in zip(phase["evidence"], candidate["closure_digests"], strict=True)
+        ]
     intent_context = original_intent_review_context(manifest, phase_id)
     if intent_context is not None:
         result["ORIGINAL_INTENT"] = intent_context
@@ -5346,6 +5440,16 @@ def _verify_candidate_evidence(
                 )
 
 
+def _sealed_digest(snapshots, closure):
+    if closure is None:
+        return _candidate_digest(snapshots)
+    if not isinstance(closure, list) or not all(
+        isinstance(v, str) and SHA256_HEX.fullmatch(v) for v in closure
+    ):
+        _fail("CANDIDATE_EVIDENCE_CHANGED", "invalid closure digests")
+    return _candidate_digest({"candidate": snapshots, "closure": closure})
+
+
 def _candidate_evidence_seal(candidate: dict[str, Any]) -> str | None:
     """Validate the ordered record digests bound into the existing commit identity."""
     if "evidence_snapshots" not in candidate and "evidence_sha256" not in candidate:
@@ -5362,7 +5466,8 @@ def _candidate_evidence_seal(candidate: dict[str, Any]) -> str | None:
             for item in snapshots
         )
         or [item["record_ref"] for item in snapshots] != candidate.get("evidence")
-        or _candidate_digest(snapshots) != candidate.get("evidence_sha256")
+        or _sealed_digest(snapshots, candidate.get("closure_digests"))
+        != candidate.get("evidence_sha256")
     ):
         _fail(
             "CANDIDATE_EVIDENCE_CHANGED",
@@ -5929,6 +6034,8 @@ def start_local_fix(
         continuation = _verify_continuation(
             continuation, manifest, phase, project, task_root, verifier
         )
+    if owner_decision is None:
+        check_correction_budget(len(phase.get("review_cycles", [])))
     decision = _repair_owner_decision(phase, owner_decision, continuation)
     rejected = phase["candidate_commit"]
     cycle = {
@@ -6022,6 +6129,8 @@ def complete_systemic_replan(
         continuation = _verify_continuation(
             continuation, manifest, phase, project, task_root, verifier
         )
+    if owner_decision is None:
+        check_correction_budget(len(phase.get("review_cycles", [])))
     decision = _repair_owner_decision(phase, owner_decision, continuation)
     try:
         proposed = json.loads(json.dumps(replacement_contract))
@@ -6072,6 +6181,7 @@ def complete_systemic_replan(
             "replacement current phase must be PLANNED with unchanged dependencies",
         )
     pin_verification(revised)
+    check_coverage(revised, required=True)
     if proposed.get("schema_version") == 2:
         _install_intent_assessment(proposed, intent_assessment, old=manifest)
     elif intent_assessment is not None:
@@ -6782,6 +6892,7 @@ def reconsider_review(
     _verify_candidate_commit(manifest, phase, task_root)
     _verify_candidate_evidence(project, task_root, manifest, phase, verifier)
     _verify_saved_review_report(project, manifest, phase)
+    check_correction_budget(len(phase.get("review_cycles", [])))
     assessment = _verify_continuation(continuation, manifest, phase, project, task_root, verifier)
     cycle_id = len(phase.get("review_cycles", [])) + 1
     backup_ref = _rejected_candidate_ref(manifest["task_id"], phase_id, cycle_id)
@@ -7075,6 +7186,7 @@ def accept_review(
         manifest["task_id"],
         phase["candidate_commit"],
         verifier,
+        live=True,
     )
     try:
         devcrew_dispatch.verify_spawn(
@@ -7122,6 +7234,7 @@ def accept_review(
             manifest["task_id"],
             updated_phase["candidate_commit"],
             verifier,
+            live=True,
         )
         devcrew_dispatch.verify_spawn(
             project,
@@ -7381,6 +7494,11 @@ def candidate_commit(
     verify_evidence_records(
         phase.get("evidence"), project, task_root, manifest["task_id"], verifier, phase
     )
+    closure = None
+    if check_coverage(phase):
+        closure = [
+            hashlib.sha256((project / ref).read_bytes()).hexdigest() for ref in phase["evidence"]
+        ]
     _git(task_root, "add", "-A", "--", *[":(literal)" + path for path in paths])
     if _git(task_root, "diff", "--name-only"):
         _fail("PHASE_INDEX_WORKTREE_MISMATCH", "unstaged changes remain after staging candidate")
@@ -7434,7 +7552,7 @@ def candidate_commit(
         or _git(task_root, "ls-files", "--others", "--exclude-standard")
     ):
         _fail("PHASE_CANDIDATE_CHANGED", "candidate changed during verification")
-    evidence_sha256 = _candidate_digest(snapshots)
+    evidence_sha256 = _sealed_digest(snapshots, closure)
     trailers = (
         f"\n\nDevCrew-Task: {manifest['task_id']}\nDevCrew-Phase: {phase['phase_id']}"
         f"\nDevCrew-Base: {base}\nDevCrew-Tree: {tree}"
@@ -7523,6 +7641,7 @@ def candidate_commit(
                 "evidence": refs,
                 "verification_contract": _verification_contract(phase),
                 "evidence_snapshots": snapshots,
+                **({"closure_digests": closure} if closure is not None else {}),
                 "evidence_sha256": evidence_sha256,
             }
             updated = json.loads(json.dumps(current))

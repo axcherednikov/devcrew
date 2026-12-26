@@ -173,9 +173,9 @@ Read the files next to this workflow in `references/` as needed:
 - `grill.md` describes an optional stress test for a sufficiently formed, non-trivial plan.
 - `adr.md` gives the threshold for an ADR, the confirmation rule, and a short template.
 - `template-short.md`, `template-main.md`, `template-architecture.md`, and `template-plan.md` are templates to copy into the task directory and fill in.
-- `fantasy-api-check.md` explains how to check claimed APIs before the checklist, delegating to a bounded research agent when justified.
+- `fantasy-api-check.md` explains how to check claimed APIs before the checklist, delegating only when justified.
 - `short-purity-check.md` checks the short brief for implementation details. Use the main agent by default and delegate to a bounded research agent when the risk calls for it.
-- `task-consistency-check.md` checks repeated claims across files and sections. A bounded research agent can help in complex cases.
+- `task-consistency-check.md` checks repeated claims across files and sections. Semantic comparisons require at least `standard` when delegated.
 - `design-review.md` explains an adversarial design review by a strong reviewer after applicable first-pass checks. Use it for concurrency, distributed systems, money, TTL, new dependencies, or changes to shared behavioral contracts.
 - `executor-dry-run.md` tests whether a fresh reader can understand the final brief without the interview. Run it last, for complex or ambiguous handoffs.
 - `template-handoff.md` is the handoff prompt template used in step 8.

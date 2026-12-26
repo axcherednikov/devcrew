@@ -161,15 +161,15 @@ assigned checks under the accepted bounded plan and exact file ownership. It
 may make local implementation choices within that plan, but does not redesign
 architectural seams, domain models, confirmed contracts, or accepted strategy.
 If the plan is insufficient, return `REPLAN_REQUEST` to the decision/planner;
-if the slice is too large, return it to coordination/planning for smaller implementation
-slices. Local implementation difficulty stays with the executor while
+if the slice is too large, return it to coordination/planning for smaller bounded
+slices. Local implementation difficulty stays with the executor role while
 within the plan; if it requires a material decision, return `REPLAN_REQUEST`.
 If evidence invalidates a material plan assumption, it stops affected work and returns `REPLAN_REQUEST` under the
 [technical replan protocol](replan-protocol.md).
 
 After the executor returns and deterministic checks run, an independent,
 read-only reviewer-agent in a separate context is mandatory. It cannot be the
-executor. Route `LOCAL_FIX` to the same executor, then rerun affected checks
+executor. For a legacy continuation, route `LOCAL_FIX` to the same executor. For v2, claim a fresh executor for that repair cycle, then rerun affected checks
 and review. Route `SYSTEMIC_REPLAN` to the decision/planner agent, then send
 the accepted updated plan to the executor and repeat verification and review.
 Route `OWNER_DECISION_REQUIRED` to the user. The reviewer never edits code or

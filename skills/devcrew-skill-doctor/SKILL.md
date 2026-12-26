@@ -7,6 +7,8 @@ description: "Audit or minimally repair skills, routing, and supporting infrastr
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 Apply the shared [task readiness rule](../devcrew-task/references/task-readiness.md) to bound the requested skills or routing work and identify checks before edits.
 
 Apply the mandatory [loop guard](../devcrew-task/references/loop-guard.md): on `LOOP_DETECTED`, stop dependent automatic work, preserve evidence and resolve the technical blocker internally when possible. Ask the user only for a concrete owner decision, missing data/access or material work/cost authorization.
@@ -40,7 +42,7 @@ Check for:
 5. Model/cost routing that conflicts with the shared policy or escalates without a concrete reason.
 6. Responsibilities that combine unrelated outcomes.
 
-For DevCrew, follow [the shared engineering policy](../devcrew-task/references/engineering-policy.md) and [cost policy](../../docs/cost-policy.md); do not copy their general rules here. Prefer a bounded model: routine static audit uses bounded/low, a broad multi-skill audit may use bounded/medium, and a strong model requires a specific difficult ambiguity. Do not start live/model evaluations automatically. Prefer static inspection, deterministic tests, package validation, and routing contract tests.
+For DevCrew, follow [the shared engineering policy](../devcrew-task/references/engineering-policy.md) and [cost policy](../../docs/cost-policy.md); do not copy their general rules here. Use economy/low only for trivial lookups, standard/medium for an ordinary static audit, and a strong model requires a specific difficult ambiguity. Do not start live/model evaluations automatically. Prefer static inspection, deterministic tests, package validation, and routing contract tests.
 
 ## Evidence and findings
 

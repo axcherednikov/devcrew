@@ -7,6 +7,8 @@ description: "Implement or fix a concrete task using DIRECT or AGENT EXECUTION. 
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 Apply the shared [task readiness rule](references/task-readiness.md) during the owning workflow's targeted research; use its source-resolution and uncertainty guidance without adding another gate.
 
 Apply the mandatory [loop guard](references/loop-guard.md): on `LOOP_DETECTED`, stop dependent automatic work, preserve evidence and resolve the technical blocker internally when possible. Ask the user only for a concrete owner decision, missing data/access or material work/cost authorization.
@@ -77,34 +79,27 @@ return through the replan protocol. DIRECT remains unchanged.
 Each independent formal phase requires a new actual executor spawn with
 `fork_turns="none"`; `phase advance` grants no executor authority by itself.
 `phase resume` exposes `executor_lifecycle: NEW_CONTEXT_REQUIRED` independently
-of telemetry. Only an observed same-phase `LOCAL_FIX` followup may retain its
-executor, and then it must be recorded through
-`devcrew_dispatch.record_executor_continuation` with the origin receipt,
-current writer cycle, rejected candidate SHA, exact issued payload, and
-observed `FOLLOWUP_SUCCESS`. This continuation is not a new spawn receipt and
-cannot authorize another phase. Missing telemetry keeps its existing unknown
-result. If the required new context cannot be started, use the existing
-required-handoff blocker rather than reusing the old executor.
+of telemetry. Use a fresh claimed executor for a protocol-v2 repair cycle. Earlier
+same-phase linked `FOLLOWUP_SUCCESS` receipts retain their original authority.
 
-The host runtime performs each `spawn_agent` call; DevCrew Python cannot catch
-its runtime exception. Explicitly postflight every observed call through
-`capacity-report`. Only a confirmed `SPAWN_FAILED` with exact error text
-`agent thread limit reached` becomes `AGENT_CAPACITY_BLOCKED`; stop at that
-role/stage. Do not fall back to the host, change role/model/effort, reuse
-another task's agent, or automatically retry. On an explicit manual resume,
-reconcile completed role results and dispatch only the saved blocked role and
-stage with its prepared route, once. Interrupting an agent does not prove a
-runtime slot was freed. See [dispatch postflight](references/dispatch-postflight.md).
+Follow the [agent launch protocol](../../docs/runtime-contract.md#agent-launch-protocol) for all new ordinary
+and formal launches. Drive claim, observation, recovery and finish from the returned
+next action. Reconcile native outcomes internally before any replacement. For a mismatched
+delivery, drive [mismatch recovery](../../docs/runtime-contract.md#recovering-a-mismatched-delivery)
+through native call and terminal evidence, workspace comparison and fresh issuance.
+Discard the mismatched agent's output and use the fresh route for independent review.
+Use `capacity-report` only for an existing legacy formal dispatch.
 
-For AGENT EXECUTION, use the shared [technical replan and escalation protocol](references/replan-protocol.md). An executor may return `REPLAN_REQUEST` when new evidence invalidates a material technical assumption; it must not silently alter a material decision or continue affected work. Route `LOCAL_FIX` back to the same executor; route `SYSTEMIC_REPLAN` to decision/planner and then executor; send `OWNER_DECISION_REQUIRED` to the user. The first independent local review finding may remain `LOCAL_FIX`; a repeated failure requires an evidence-backed progress and cost assessment, not an automatic owner question. Stop repeated actions without new discriminating evidence; ask the owner only for an actual owner boundary. Every candidate/final commit, including a `LOCAL_FIX` replacement, requires a fresh successful full test suite on the current tree. Targeted checks remain available during implementation; DevCrew does not classify them. See the protocol for the reusable impact inventory and bounded closure pass. DIRECT work uses ordinary local reasoning and does not manufacture an agent receipt.
+For AGENT EXECUTION, use the shared [technical replan and escalation protocol](references/replan-protocol.md). An executor may return `REPLAN_REQUEST` when new evidence invalidates a material technical assumption; it must not silently alter a material decision or continue affected work. Route `LOCAL_FIX` back to the executor role; route `SYSTEMIC_REPLAN` to decision/planner and then executor; send `OWNER_DECISION_REQUIRED` to the user. The first independent local review finding may remain `LOCAL_FIX`; a repeated failure requires an evidence-backed progress and cost assessment, not an automatic owner question. Stop repeated actions without new discriminating evidence; ask the owner only for an actual owner boundary. For every candidate and replacement require fresh evidence for the approved targeted plan and mandatory gates. For `LOCAL_FIX` rerun only failed and related tests. See the protocol for the reusable impact inventory and bounded closure pass. DIRECT work uses ordinary local reasoning and does not manufacture an agent receipt.
+
+Use `devcrew_context.specialist_spawn` for advisory research outside the formal
+and ordinary role gates. Its findings cannot authorize implementation or acceptance.
 
 Every AGENT EXECUTION planner, executor, reviewer, and decision dispatch must
 use `devcrew_context.routed_spawn` or its routed task/reviewer builder. A
 direct `spawn_agent`/collaboration spawn without that route is a DevCrew
-contract violation and cannot satisfy a role gate. Keep the returned route and
-dispatch together; after the actual runtime call, report the exact result
-through `capacity-report`, including `AGENT_ID` and `FORK_TURNS`, so DevCrew
-can persist a matching spawn receipt. A prepared route is not applied until
+contract violation and cannot satisfy a role gate. Register the observed `AGENT_ID` and `FORK_TURNS`
+with `dispatch observe` and retain the matching spawn receipt. A prepared route is not applied until
 that observed spawn receipt exists. An unrouted agent result is advisory only.
 
 An authoritative **formal** phase review additionally requires a committed candidate,
@@ -178,7 +173,7 @@ creates a new cycle. Its continuation names `LOCAL_FIX`, `SYSTEMIC_REPLAN` or
 the classified `STALE_CANDIDATE`, concrete current evidence, bounded next
 action, expected result and cost rationale. `LOCAL_FIX` and systemic replan
 both require a current accepted plan and new candidate/review artifacts;
-systemic replan receives a fresh planner route. A same-executor local followup
+systemic replan receives a fresh planner route. A legacy same-executor local followup
 is permitted only as an observed `FOLLOWUP_SUCCESS` bound to the exact
 followup payload and origin receipt; it is not a fabricated new spawn. Foreign
 file changes remain blocked for owner/external reconciliation. Repeated failures
@@ -271,10 +266,14 @@ For AGENT EXECUTION read [model and context routing](references/model-routing.md
 
 One writer owns a checkout at a time. Only explicitly user-authorized parallel independent writers use distinct worktrees and are integrated before verification; otherwise serialize writers in the current directory. A dependent wave stops when any expected slice is missing, failed, or reports unresolved problems. Never treat a command mention as execution evidence: inspect actual output and confirm acceptance. Delegated implementation checks, waves and machine-gated reviews use the helper's recorded evidence; direct simple work may use the repository's check command without extra records. Read-only analysis returns sourced findings; it does not need an execution record unless it actually runs a check.
 
+Run planned checks and necessary retries autonomously through [run control](references/run-control.md). Keep the same `--task-id` across agents, review, repairs, replanning and resume. Resolve technical issues internally. Explain results and any real blocker in plain language. Never ask the user to confirm a test command or copy an approval string.
+
+When the user requests delivery through a merge request or pull request, carry that request through implementation, checks, final review and any necessary repairs. The coordinator handles internal plan acceptance and phase boundaries without asking the user to confirm routine steps. Create any required formal candidate before review. After acceptance, the coordinator commits the reviewed task changes if needed, pushes the task branch and opens or updates the requested MR or PR without another confirmation. Verify the published diff and return the MR or PR link. Keep unrelated work out of the published diff. Merging into the target branch requires a separate instruction.
+
 For recorded evidence, scope checks, waves or machine-gated reviews, use the local helper:
 
 ```text
-python3 <plugin-root>/scripts/devcrew.py run-check --project HOST [--execution-root TASK] [--task-id ID] --name NAME [--timeout SECONDS] -- COMMAND ARG...
+python3 <plugin-root>/scripts/devcrew.py run-check --project HOST [--execution-root TASK] [--task-id ID] --name NAME --coverage FILE [--workers N] [--timeout SECONDS] -- COMMAND ARG...
 python3 <plugin-root>/scripts/devcrew.py verify-check --record PATH [--execution-root TASK] [--task-id ID]
 python3 <plugin-root>/scripts/devcrew.py reuse-check --record PATH [--execution-root TASK] [--task-id ID] -- COMMAND ARG...
 python3 <plugin-root>/scripts/devcrew.py capture-state --project HOST [--execution-root TASK]
@@ -282,7 +281,7 @@ python3 <plugin-root>/scripts/devcrew.py capture-state --project HOST [--executi
 python3 <plugin-root>/scripts/devcrew.py scope-check --project HOST [--execution-root TASK] --before PATH --files PATH
 python3 <plugin-root>/scripts/devcrew.py wave-gate --project HOST [--execution-root TASK] [--task-id ID] --plan PATH --results PATH --wave N
 python3 <plugin-root>/scripts/devcrew.py review-gate --project HOST [--execution-root TASK] --report PATH
-python3 <plugin-root>/scripts/devcrew.py flaky-hunt --project PATH --name NAME --max-runs N --timeout SECONDS [--max-seconds SECONDS] -- COMMAND ARG...
+python3 <plugin-root>/scripts/devcrew.py flaky-hunt --project PATH [--task-id ID] --name NAME --coverage FILE --max-runs N --timeout SECONDS [--max-seconds SECONDS] -- COMMAND ARG...
 ```
 
 `run-check` prints the unique JSON record path followed by a summary; the record and full log are under the host's configured checks directory (default `.codex/checks/`). In split-root mode, commands run and freshness is calculated against `TASK`, while evidence stays under `HOST`. The record contains command argv, resolved working directory, exit code, timestamps, status, Git revision when available, before/after worktree fingerprints, and a SHA-256 log digest. This is local execution evidence, not a tamper-proof security attestation. Verification and reuse compare against the same execution-tree fingerprint recorded by `run-check`. Host checks output is excluded only when the host and execution roots are the same; split-root freshness includes tracked task files under the task's own checks directory. `flaky-hunt` prints its observed run count and record paths, with exit 0 for `not_caught`, exit 1 for a caught test failure, and exit 2 for timeout or executable errors.
@@ -296,6 +295,8 @@ Before writing delegation read [dispatch preflight](references/dispatch-prefligh
 Before releasing a dependent wave, integrate the preceding wave and run its acceptance checks on the receiving checkout without concurrent writers. Each completed wave's result includes a nonempty `checks` list of execution-record paths from that checkout. The latest completed wave must match its current state; earlier waves retain historical integrity checks. A check that changes files or HEAD cannot certify a completed wave: rerun it after those changes settle. See [the runtime contract](../../docs/runtime-contract.md) for the report format and migration from status-only reports.
 
 An independent reviewer-agent is mandatory after deterministic checks for every AGENT EXECUTION implementation. DIRECT work needs only ordinary inline diff inspection. Keep machine gate reports in the configured checks directory. Use a task card and [session snapshot](references/session-snapshot.md) for a durable handoff or long multi-stage run; reconcile existing state with Git and evidence on resume. Do not automatically invoke `$devcrew-brief`, `$devcrew-session` or `$devcrew-coordinate` for implementation.
+
+For every independent review, relay the [release verdict](../devcrew-review/references/coverage.md#release-verdict) and its evidence sections in the user-facing result for the latest candidate. Keep blockers, non-blockers, verified scenarios and gaps distinct. Preserve the existing machine report schema. Keep the summary or its evidence reference in the existing terminal result for resume. If only a phase was reviewed or the summary is missing on resume, disclose the limitation and never translate PASS into release approval.
 
 Before finishing, run the narrowest meaningful checks and inspect the diff inline in DIRECT. In AGENT EXECUTION, confirm integrated scope/evidence, deterministic check outcomes, and independent reviewer disposition; this coordinator acceptance does not replace reviewer review. Report changed files, exact commands and outcomes, deviations, and unresolved risks. Persist these in configured task/session locations only when the workflow or project requires durable state. Apply [project state layout](../../docs/project-state-layout.md): working task packages belong under ignored `.codex/tasks/`, snapshots under `.codex/sessions/`; keep only compact confirmed knowledge in `memory/`, `docs/`, and `rules/`.
 

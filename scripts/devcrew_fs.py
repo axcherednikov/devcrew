@@ -45,11 +45,13 @@ def is_link(path):
         return False
 
 
-def open_regular(path, flags, mode=0o600, *, exclusive_writer=False):
+def open_regular(path, flags, mode=0o600, *, exclusive_writer=False, dir_fd=None):
     if os.name == "nt":
+        if dir_fd is not None:
+            raise NotImplementedError("relative directory descriptors require POSIX")
         fd = devcrew_winfiles.open_regular(path, flags, exclusive_writer=exclusive_writer)
     else:
-        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode)
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode, dir_fd=dir_fd)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise OSError(errno.EINVAL, "expected a regular file", os.fspath(path))

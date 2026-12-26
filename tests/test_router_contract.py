@@ -172,7 +172,7 @@ class RouterContract(unittest.TestCase):
         self.assertIn("Do not pass the full transcript", self.handoff)
         self.assertIn("Dispatch exactly one owning workflow", self.handoff)
         self.assertIn("Never create `router → owner → router → owner` loops", self.handoff)
-        self.assertIn("Prefer a bounded model", self.handoff)
+        self.assertIn("economy/low", self.handoff)
 
     def test_router_does_not_require_expensive_routing_or_multi_agent_execution(self):
         self.assertIn("low reasoning", self.routing)

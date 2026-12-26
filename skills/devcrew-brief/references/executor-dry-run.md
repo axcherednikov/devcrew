@@ -25,7 +25,7 @@ Use an independent reader only for a complex or ambiguous handoff where losing c
 
 **Give the subagent only the brief files** and the source access an actual implementer would have. Exclude chat history, interview summaries and hints such as “remember that we discussed X.” Background from the interview defeats the fresh-reader check.
 
-Use a strong reasoning model by default because comprehension requires reasoning. For a small single-file brief (less than three hours, one component), a bounded research agent is sufficient.
+Use at least `standard` for comprehension, even for a single-file brief. Select model and effort under the [cost policy](../../../docs/cost-policy.md).
 
 Use a read-only product-agent or a generic read-only reader with this brief; never executor-agent or test-runner. Do not implement or execute tests. Record the actual role and result.
 

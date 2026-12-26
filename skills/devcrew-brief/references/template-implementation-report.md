@@ -16,6 +16,8 @@ Branch or PR: `<...>`. Checks: `<lint/build/test/e2e>` — passed / <what failed
 - [x] <Criterion 2>
 - [ ] <Criterion N — unmet because …>
 
+<List commands, scope and rationale, configured and enforced worker limits, repeats, results and gaps. Give full regression status in CI with the checked SHA and run URL for a pass.>
+
 ## 2. Departures from the brief
 
 <Record each departure from a recommendation, what you did instead, and why. Include unanticipated in-scope decisions from the handoff. If there were none, write “None. Implemented as specified.”>

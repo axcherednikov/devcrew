@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import socket
+import stat
 import time
 
 import devcrew_fs as fs
@@ -101,3 +102,87 @@ def status(directory, name):
                 raise
             owner = None  # Holder may be in the middle of writing its metadata.
         return {"resource": name, "busy": busy, "owner": owner if busy else None}
+
+
+LOCAL_CHECK_RESOURCE = "devcrew-local-check"
+
+
+def local_directory():
+    """Never use a session-specific TMPDIR or an agent-provided lock root."""
+    if os.name == "nt":
+        root = pathlib.Path.home() / ".devcrew-checks"
+        try:
+            root.mkdir()
+        except FileExistsError:
+            pass
+        else:
+            fs.private(root, 0o700)
+        if fs.is_link(root) or not root.is_dir() or not fs.safe_writer_permissions(root):
+            raise ValueError("LOCAL_BUDGET_UNAVAILABLE: unsafe user lock directory")
+        return root
+    if not hasattr(os, "killpg"):
+        raise ValueError("LOCAL_BUDGET_UNAVAILABLE: need POSIX flock and process groups")
+    root = pathlib.Path("/tmp").resolve(strict=True) / f"devcrew-checks-{os.getuid()}"
+    root.mkdir(mode=0o700, exist_ok=True)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("LOCAL_BUDGET_UNAVAILABLE: unsafe user lock directory")
+    return root
+
+
+def group_alive(directory):
+    if os.name == "nt":
+        # Job Objects terminate descendants on owner exit. The suspended child
+        # also holds the exclusive lease handle until it exits.
+        return False
+    try:
+        pgid = int((directory / "group").read_text())
+    except FileNotFoundError:
+        return False
+    if pgid <= 1:
+        raise ValueError("invalid check process group")
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Some kernels report EPERM while reaping the last group member.
+        # Unknown liveness must never release the lease.
+        return True
+    return True
+
+
+class LocalSlot:
+    """One user-wide lease. Group identity survives wrapper and leader death."""
+
+    def __init__(self):
+        self.directory = local_directory()
+
+    def __enter__(self):
+        try:
+            self.handle = _open_owner(self.directory / "budget.lock", create=True)
+        except BlockingIOError as exc:
+            raise ValueError(f"{LOCAL_CHECK_RESOURCE} is busy") from exc
+        try:
+            if group_alive(self.directory):
+                raise ValueError(f"{LOCAL_CHECK_RESOURCE} is busy: surviving workers")
+            return self
+        except BaseException:
+            self.handle.close()
+            raise
+
+    def __exit__(self, *_):
+        self.handle.close()
+
+
+def local_status():
+    directory = local_directory()
+    busy = False
+    try:
+        with LocalSlot():
+            pass
+    except ValueError as exc:
+        if "is busy" not in str(exc):
+            raise
+        busy = True
+    return {"resource": LOCAL_CHECK_RESOURCE, "busy": busy, "directory": str(directory)}

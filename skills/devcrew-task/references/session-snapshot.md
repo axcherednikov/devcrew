@@ -18,7 +18,9 @@ execution identity; receipts and logs remain in host checks state while their
 fingerprints describe the task worktree. Resume with the same expected root and
 task ID when verifying or reusing a receipt.
 
-If a confirmed host spawn reaches the agent thread limit, preserve its capacity
+On a new route persist its route and attempt identifiers and follow the [agent launch protocol](../../../docs/runtime-contract.md#agent-launch-protocol).
+
+For a legacy route, if a confirmed host spawn reaches the agent thread limit, preserve its capacity
 receipt in the host's configured sessions state. The receipt records the
 blocked role, stage, attempt, resolved route and both project roots; the task
 checkout root may be null before task preparation. Preserve the current-directory

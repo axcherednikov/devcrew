@@ -7,6 +7,8 @@ description: "Create or verify project-specific DevCrew state and the roles in .
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 Apply the shared [task readiness rule](../devcrew-task/references/task-readiness.md) to the requested setup outcome; preserve existing state and do not expand the task into an audit.
 
 Use this skill when a repository needs DevCrew project state or when setup health is uncertain. Before creating anything, read the applicable `AGENTS.md` files, then inspect the repository's existing `docs/`, `memory/`, `rules/`, agent configuration, manifests, and task conventions. Reuse the project's established locations; do not impose a `docs/devcrew/` subtree. Initialization is project-local and idempotent.
@@ -33,8 +35,8 @@ python3 <plugin-root>/scripts/devcrew.py doctor --project PATH
 
 For automatic, bounded project integration checks before substantive workflows, follow the shared [project sync preflight](references/project-sync-preflight.md). Setup writes current role templates and schema state for new projects; `sync` migrates legacy initialized projects locally, preserves the runtime ignore rule, and never stages files or creates a Git commit.
 
-Project roles are TOML files with `name`, `description`, and `developer_instructions`. They inherit the host model and declare `model_reasoning_effort`. A project owner may configure a local `model` or adjust effort. Read-only role templates may declare `sandbox_mode = "read-only"`; that declaration describes intended behavior and does not override the parent session's policy.
+Project roles are TOML files with `name`, `description`, and `developer_instructions`. Shipped templates omit `model` and `model_reasoning_effort`. Both are optional project overrides. After migration, start a new session. Read-only role templates may declare `sandbox_mode = "read-only"` within the parent session policy.
 
-Specialist roles are dispatched only for a concrete need. The internal `decision-agent` role receives bounded context and is used for an initial technical decision when AGENT EXECUTION has no sufficient accepted plan, or for an evidence-backed `TECHNICAL_REPLAN`. A sufficient current plan does not require a decision-agent call. Reviewer dispatch requires the model and effort selected at runtime by the shared [cost policy](../../docs/cost-policy.md), using supported runtime overrides when necessary. A project may override a role in `.codex/agents/` and should record the reason in its configured context file. The sync helper preserves local customizations and reports a conflict when a required managed-role update cannot be applied safely.
+The coordinator must explicitly select an available model and effort for every delegated assignment under the shared [cost policy](../../docs/cost-policy.md). Never silently inherit the host model. The internal `decision-agent` role receives bounded context and is used for an initial technical decision when AGENT EXECUTION has no sufficient accepted plan, or for an evidence-backed `TECHNICAL_REPLAN`. A sufficient current plan does not require a decision-agent call. A project may override a role in `.codex/agents/` and should record the reason in its configured context file. The sync helper preserves local customizations and reports a conflict when a required managed-role update cannot be applied safely.
 
 Start a new Codex task in the initialized project to load custom roles. The helper cannot reload roles into the current session.

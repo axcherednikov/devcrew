@@ -81,7 +81,7 @@ class DiagnoseContract(unittest.TestCase):
     def test_shared_policies_and_economy_routing_are_referenced(self):
         self.assertIn("engineering policy", self.diagnose)
         self.assertIn("cost policy", self.diagnose)
-        self.assertIn("prefer a bounded model", self.diagnose)
+        self.assertIn("economy/low", self.diagnose)
         self.assertIn("deterministic tools", self.diagnose)
         self.assertIn("compact context", self.diagnose)
         self.assertIn("shared [context handoff policy]", self.diagnose)

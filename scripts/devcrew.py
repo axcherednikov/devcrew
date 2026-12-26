@@ -25,8 +25,10 @@ from typing import Any
 import devcrew_capacity
 import devcrew_context
 import devcrew_cost
+import devcrew_coverage
 import devcrew_dispatch
 import devcrew_fs as fs
+import devcrew_launch
 import devcrew_memory
 import devcrew_ordinary
 import devcrew_phase
@@ -35,6 +37,7 @@ import devcrew_qa_environment
 import devcrew_requirements
 import devcrew_resources
 import devcrew_servers
+import devcrew_testing
 import devcrew_worktree
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -593,7 +596,16 @@ def _phase_command(args: argparse.Namespace) -> int:
             phase = next(
                 p for p in manifest["phases"] if p["phase_id"] == manifest["current_phase_id"]
             )
-            planned_checks = iter(devcrew_phase.required_verification(phase))
+            approved_bindings = devcrew_phase.required_verification(phase)
+            # Resolve the full command plan before staging or running any part of a candidate.
+            for binding in approved_bindings:
+                devcrew_testing.contract(
+                    pathlib.Path(receipt["task_worktree_root"]),
+                    binding["argv"],
+                    approved_bindings[0].get("coverage"),
+                    args.workers,
+                )
+            planned_checks = iter(approved_bindings)
 
             def run_phase_check(argv, verification):
                 binding = next(planned_checks)
@@ -605,6 +617,10 @@ def _phase_command(args: argparse.Namespace) -> int:
                     binding["idle_timeout"],
                     execution_root=pathlib.Path(receipt["task_worktree_root"]),
                     task_id=args.task_id,
+                    coverage=phase["verification_bindings"][0].get("coverage"),
+                    frozen_argv=binding["argv"],
+                    workers=args.workers,
+                    rerun_reason="mandatory candidate tree verification",
                 )
                 if payload["status"] != "passed":
                     raise devcrew_phase.PhaseError(
@@ -761,6 +777,7 @@ def _ordinary_command(args: argparse.Namespace) -> int:
                         args.role_contract,
                         memory_relative,
                         scope,
+                        escalation_reason=args.escalation_reason,
                     ),
                     ensure_ascii=False,
                 )
@@ -1127,7 +1144,7 @@ def _role_data(data: bytes, name: str) -> dict[str, str]:
         role = tomllib.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ContractError(f"{name}: invalid role TOML ({exc})") from exc
-    fields = set(MANAGED_FIELDS) | {"model_reasoning_effort"}
+    fields = set(MANAGED_FIELDS)
     allowed = fields | set(OPTIONAL_MANAGED_FIELDS + LOCAL_OVERRIDE_FIELDS)
     if not fields <= set(role) or not set(role) <= allowed:
         raise ContractError(
@@ -1796,7 +1813,11 @@ def _doctor(args: argparse.Namespace) -> int:
         os.environ.get("PLUGIN_DATA")
     )
     if intent_environment["status"] != "READY":
-        warnings.append("Intent capture environment: " + intent_environment["reason"])
+        warnings.append(
+            "Intent capture environment: "
+            + intent_environment["reason"]
+            + ". This tests only the CLI environment. Local checks do not require prompt capture."
+        )
     required_files = [
         pathlib.PurePosixPath(state_paths["context"]),
         pathlib.PurePosixPath(state_paths["tasks"]) / "README.md",
@@ -2289,6 +2310,9 @@ def _wait_check(
     return None
 
 
+LOCAL_CHECK_RESOURCE = devcrew_resources.LOCAL_CHECK_RESOURCE
+
+
 def _interrupt_check(signum, frame):
     raise KeyboardInterrupt
 
@@ -2302,6 +2326,13 @@ def _run_check(
     resource_fd: int | None = None,
     execution_root: pathlib.Path | None = None,
     task_id: str | None = None,
+    *,
+    coverage=None,
+    frozen_argv=None,
+    workers=devcrew_testing.DEFAULT_WORKERS,
+    resource=None,
+    exact_tree=False,
+    rerun_reason=None,
 ) -> tuple[pathlib.Path, dict[str, Any]]:
     _validate_name(name)
     if not command or any(not isinstance(item, str) for item in command):
@@ -2322,7 +2353,7 @@ def _run_check(
         )
     ):
         # Free check labels and non-Git projects have no task lifecycle state.
-        # Checks execute arbitrary commands and publish evidence; fail before
+        # Checks execute project code and publish evidence. Fail before
         # either side effect when this task has unfinished/inconsistent state.
         *_, state_path = devcrew_worktree.location(project, task_id)
         devcrew_worktree._require_no_candidate_transition(state_path)
@@ -2336,123 +2367,291 @@ def _run_check(
     checks_relative = checks.relative_to(project).as_posix()
     execution_root = execution_root or project
     execution_checks = checks_relative if execution_root == project else ""
-    token = f"{int(time.time() * 1000)}-{name}-{uuid.uuid4().hex[:10]}"
-    log_name = f"{token}.log"
-    record_name = f"{token}.json"
-    log_path = checks / log_name
-    record_path = checks / record_name
-    environment = dict(os.environ)
-    environment_sha256 = devcrew_phase.environment_digest(environment)
-    started = _utc_now()
-    head_before = _git_head(execution_root)
-    tree_before = _git_tree(execution_root)
-    before = _fingerprint(execution_root, execution_checks)
-    status = "passed"
-    exit_code: int | None = None
-    error: str | None = None
-    timeout_kind = None
-    process = None
-    with log_path.open("xb") as output:
-        previous_term = (
-            signal.signal(signal.SIGTERM, _interrupt_check) if os.name == "posix" else None
-        )
-        try:
-            kwargs: dict[str, Any] = {
-                "cwd": str(execution_root),
-                "stdout": output,
-                "stderr": subprocess.STDOUT,
-                "env": environment,
-            }
-            if os.name == "posix":
-                kwargs["start_new_session"] = True
-                if resource_fd is not None:
-                    kwargs["pass_fds"] = (resource_fd,)
-            if os.name == "nt":
-                import devcrew_winprocess
-
-                process = devcrew_winprocess.spawn(command, resource_fd=resource_fd, **kwargs)
-            else:
-                process = subprocess.Popen(command, **kwargs)
-            print(
-                json.dumps(
-                    {
-                        "event": "check_started",
-                        "pid": process.pid,
-                        "log": str(log_path),
-                        "record": str(record_path),
-                    }
-                ),
-                file=sys.stderr,
-                flush=True,
+    command = devcrew_testing.unwrap(command, execution_root, project, task_id)
+    if rerun_reason is not None and not rerun_reason.strip():
+        raise ContractError("a repeat needs a technical reason")
+    with devcrew_resources.LocalSlot() as slot:
+        token = f"{int(time.time() * 1000)}-{name}-{uuid.uuid4().hex[:10]}"
+        log_name = f"{token}.log"
+        record_name = f"{token}.json"
+        log_path = checks / log_name
+        record_path = checks / record_name
+        environment = dict(os.environ)
+        environment_sha256 = devcrew_phase.environment_digest(environment)
+        started = _utc_now()
+        head_before = _git_head(execution_root)
+        tree_before = _git_tree(execution_root)
+        before = _fingerprint(execution_root, execution_checks)
+        local = devcrew_testing.contract(execution_root, command, coverage, workers)
+        # Legacy phase candidates have verified ordered bindings but no coverage map.
+        if local.get("backend") == "project" and coverage is None:
+            if task_id and command != frozen_argv:
+                raise ContractError("CHECK_COVERAGE_REQUIRED: supply the task plan")
+            if not task_id and not rerun_reason:
+                raise ContractError(
+                    "CHECK_COVERAGE_REQUIRED: supply coverage or a standalone --reason"
+                )
+        request = {
+            "project": str(project),
+            "execution_root": str(execution_root),
+            "task_id": task_id,
+            "command": command,
+            "contract": local,
+            "head": head_before,
+            "tree": tree_before,
+            "fingerprint": before,
+            "environment": environment_sha256,
+            "resource": resource,
+            "timeout": timeout,
+            "idle_timeout": idle_timeout,
+        }
+        scoped = not exact_tree and bool(local.get("impact_sha256"))
+        cache_identity = {
+            k: v for k, v in request.items() if not scoped or k not in ("tree", "fingerprint")
+        }
+        key = devcrew_testing.digest(cache_identity)
+        index = checks / ("local-" + key + ".ref")
+        last_attempt = devcrew_testing.last_attempt(checks, execution_root, task_id, command)
+        if (
+            not rerun_reason
+            and last_attempt.is_file()
+            and not fs.is_link(last_attempt)
+            and _load_json_object(str(last_attempt), "latest attempt").get("unfinished") == key
+        ):
+            raise ContractError(
+                "CHECK_REPEAT_REASON_REQUIRED: failed or interrupted identical check"
             )
-            timeout_kind = _wait_check(process, log_path, timeout, idle_timeout)
-            if timeout_kind is None:
-                exit_code = process.returncode
-                if exit_code != 0:
-                    status = "failed"
-            else:
-                _terminate_process(process)
-                exit_code = process.returncode
-                status = "timeout"
-        except KeyboardInterrupt:
-            if process is not None:
-                _terminate_process(process)
-                exit_code = process.returncode
-            status = "interrupted"
-        except OSError as exc:
-            if process is not None:
-                _terminate_process(process)
-                exit_code = process.returncode
-            status = "error"
-            error = str(exc)
-            output.write(error.encode("utf-8", "replace"))
-        finally:
-            if os.name == "nt" and process is not None:
-                try:
-                    devcrew_winprocess.release(process)
-                except OSError as exc:
-                    status = "error"
-                    error = f"could not verify process tree cleanup: {exc}"
-                    output.write(error.encode("utf-8", "replace"))
-            if previous_term is not None:
-                signal.signal(signal.SIGTERM, previous_term)
-    after = _fingerprint(execution_root, execution_checks)
-    tree_after = _git_tree(execution_root)
-    finished = _utc_now()
-    payload: dict[str, Any] = {
-        "schema_version": SCHEMA_VERSION,
-        "command": command,
-        "timeout_seconds": timeout,
-        "idle_timeout_seconds": idle_timeout,
-        "environment_sha256": environment_sha256,
-        "cwd": str(project),
-        "host_project_root": str(project),
-        "execution_root": str(execution_root),
-        "execution_head_sha": _git_head(execution_root),
-        "candidate_tree_before": tree_before,
-        "candidate_tree_after": tree_after,
-        "started_at": started,
-        "finished_at": finished,
-        "exit_code": exit_code,
-        "pid": process.pid if process is not None else None,
-        "status": status,
-        "git_head": _git_head(execution_root),
-        "git_head_before": head_before,
-        "worktree_fingerprint_before": before,
-        "worktree_fingerprint_after": after,
-        "worktree_fingerprint": after,
-        "log": log_name,
-        "checks_dir": checks_relative,
-        "log_sha256": _file_digest(log_path),
-    }
-    if task_id is not None:
-        payload["task_id"] = task_id
-    if error:
-        payload["error"] = error
-    if timeout_kind:
-        payload["timeout_kind"] = timeout_kind
-    _json_dump(record_path, payload)
+        if (
+            not rerun_reason
+            and local.get("control") != "UNKNOWN"
+            and index.is_file()
+            and not fs.is_link(index)
+            and last_attempt.is_file()
+            and not fs.is_link(last_attempt)
+            and last_attempt.read_bytes() == index.read_bytes()
+        ):
+            try:
+                entry = _load_json_object(str(index), "local evidence")
+                ref = checks / entry["record"]
+                if ref.parent != checks or fs.is_link(ref) or _file_digest(ref) != entry["digest"]:
+                    raise ContractError("local evidence index is inconsistent")
+                record, data, host = _verified_record(
+                    str(ref),
+                    expected_execution_root=str(execution_root),
+                    expected_task_id=task_id,
+                    allow_scope=scoped,
+                )
+                if (
+                    host != project
+                    or data.get("task_id") != task_id
+                    or data["command"] != command
+                    or data.get("local_check") != local
+                    or data.get("candidate_tree_before") != data.get("candidate_tree_after")
+                    or data.get("timeout_seconds") != timeout
+                    or data.get("idle_timeout_seconds") != idle_timeout
+                    or data.get("environment_sha256") != environment_sha256
+                    or data.get("git_head_before") != head_before
+                    or data.get("worktree_fingerprint_before") != data["worktree_fingerprint_after"]
+                    or (
+                        not scoped
+                        and (
+                            data["candidate_tree_after"] != tree_before
+                            or data["worktree_fingerprint_before"] != before
+                        )
+                    )
+                ):
+                    raise ContractError("local evidence does not match the launch request")
+                return record, {
+                    **data,
+                    "reused": True,
+                    "reuse_basis": "impact"
+                    if data["worktree_fingerprint_before"] != before
+                    else "tree",
+                }
+            except (OSError, ValueError, TypeError, KeyError, ContractError) as exc:
+                rerun_reason = f"cannot prove evidence applicability: {exc}"
+                print(
+                    json.dumps({"event": "evidence_invalid", "reason": rerun_reason}),
+                    file=sys.stderr,
+                )
+        if local.get("backend") == "project":
+            # Keep Codex transport metadata out of project commands.
+            for key_name in (
+                "CODEX_THREAD_ID",
+                "CODEX_AGENT_ID",
+                "CODEX_TOOL_CALL_ID",
+                "PLUGIN_DATA",
+            ):
+                environment.pop(key_name, None)
+        environment.update(local.get("settings", {}))
+        # A failed or interrupted repeat invalidates the previously reusable result.
+        if index.exists():
+            index.unlink()
+        _json_dump(last_attempt, {"unfinished": key})
+        status = "passed"
+        exit_code: int | None = None
+        error: str | None = None
+        timeout_kind = None
+        process = None
+        with log_path.open("xb") as output:
+            previous_term = (
+                signal.signal(signal.SIGTERM, _interrupt_check) if os.name == "posix" else None
+            )
+            try:
+                kwargs: dict[str, Any] = {
+                    "cwd": str(execution_root),
+                    "stdout": output,
+                    "stderr": subprocess.STDOUT,
+                    "env": environment,
+                }
+                if os.name == "posix":
+                    kwargs["start_new_session"] = True
+                    kwargs["pass_fds"] = (slot.handle.fileno(),)
+                    if resource_fd is not None:
+                        kwargs["pass_fds"] += (resource_fd,)
+                if os.name == "nt":
+                    import devcrew_winprocess
+
+                    process = devcrew_winprocess.spawn(
+                        local["effective"],
+                        resource_fd=resource_fd,
+                        lease_fd=slot.handle.fileno(),
+                        **kwargs,
+                    )
+                else:
+                    process = devcrew_testing.start(slot.directory, local["effective"], kwargs)
+                print(
+                    json.dumps(
+                        {
+                            "event": "check_started",
+                            "pid": process.pid,
+                            "log": str(log_path),
+                            "record": str(record_path),
+                        }
+                    ),
+                    file=sys.stderr,
+                    flush=True,
+                )
+                timeout_kind = _wait_check(process, log_path, timeout, idle_timeout)
+                if timeout_kind is None:
+                    exit_code = process.returncode
+                    if exit_code != 0:
+                        status = "failed"
+                else:
+                    _terminate_process(process)
+                    exit_code = process.returncode
+                    status = "timeout"
+            except KeyboardInterrupt:
+                if process is not None:
+                    _terminate_process(process)
+                    exit_code = process.returncode
+                status = "interrupted"
+            except OSError as exc:
+                if process is not None:
+                    _terminate_process(process)
+                    exit_code = process.returncode
+                status = "error"
+                error = str(exc)
+                output.write(error.encode("utf-8", "replace"))
+            finally:
+                if os.name == "nt" and process is not None:
+                    try:
+                        devcrew_winprocess.release(process)
+                    except OSError as exc:
+                        status = "error"
+                        error = f"could not verify process tree cleanup: {exc}"
+                        output.write(error.encode("utf-8", "replace"))
+                if previous_term is not None:
+                    signal.signal(signal.SIGTERM, previous_term)
+        if devcrew_resources.group_alive(slot.directory):
+            error = "surviving check workers hold the global lease"
+            if status == "passed":
+                status = "error"
+        if (
+            status == "passed"
+            and local.get("backend") == "builtin"
+            and local["scope"] in ("targeted", "full")
+            and not devcrew_testing.completed_units(log_path, command)
+        ):
+            status, error = "error", "unittest worker exited without a completed result"
+        if status == "passed":
+            try:
+                if local != devcrew_testing.contract(execution_root, command, coverage, workers):
+                    status, error = "error", "check inputs changed during execution"
+            except (OSError, ValueError) as exc:
+                status, error = "error", f"cannot revalidate check inputs: {exc}"
+        after = _fingerprint(execution_root, execution_checks)
+        tree_after = _git_tree(execution_root)
+        finished = _utc_now()
+        payload: dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
+            "command": command,
+            "local_check": local,
+            "rerun_reason": rerun_reason,
+            "timeout_seconds": timeout,
+            "idle_timeout_seconds": idle_timeout,
+            "environment_sha256": environment_sha256,
+            "cwd": str(project),
+            "host_project_root": str(project),
+            "execution_root": str(execution_root),
+            "execution_head_sha": _git_head(execution_root),
+            "candidate_tree_before": tree_before,
+            "candidate_tree_after": tree_after,
+            "started_at": started,
+            "finished_at": finished,
+            "exit_code": exit_code,
+            "pid": process.pid if process is not None else None,
+            "status": status,
+            "git_head": _git_head(execution_root),
+            "git_head_before": head_before,
+            "worktree_fingerprint_before": before,
+            "worktree_fingerprint_after": after,
+            "worktree_fingerprint": after,
+            "log": log_name,
+            "checks_dir": checks_relative,
+            "log_sha256": _file_digest(log_path),
+        }
+        if task_id is not None:
+            payload["task_id"] = task_id
+        if error:
+            payload["error"] = error
+        if timeout_kind:
+            payload["timeout_kind"] = timeout_kind
+        _json_dump(record_path, payload)
+        if status == "passed":
+            reference = {"record": record_name, "digest": _file_digest(record_path)}
+            # A mutating command can be verified against its output state, but
+            # never cache it as an unchanged-tree check.
+            if before == after and head_before == payload["git_head"] and tree_before == tree_after:
+                _json_dump(index, reference)
+            _json_dump(last_attempt, reference)
     return record_path, payload
+
+
+def _check_plan(args):
+    project = _project(args.project)
+    task = args.task_id
+    if args.lifecycle == "ordinary":
+        state = _capture_state(
+            project, include_files=True, checks_relative=_state_paths(project)["checks"]
+        )
+        value = devcrew_ordinary._read(devcrew_ordinary._task_path(project, task))
+        plan = devcrew_ordinary._plan(value)["report"].get("COVERAGE")
+        delta = devcrew_ordinary.repair_delta(value, state)
+        root = project
+    else:
+        receipt = devcrew_worktree.resolve(project, task, read_only=True)
+        manifest = devcrew_phase.load_for_resume(
+            devcrew_phase.manifest_path(project, task), receipt, project
+        )
+        phase = next(p for p in manifest["phases"] if p["phase_id"] == manifest["current_phase_id"])
+        plan = devcrew_phase.check_coverage(phase, required=True)
+        root = pathlib.Path(receipt["task_worktree_root"])
+        delta = devcrew_phase.repair_delta(phase, root)
+    devcrew_testing.coverage(plan)
+    checks = devcrew_testing.repair_requirements(plan, delta, project, root, task)
+    print(json.dumps({"coverage": plan, "checks": checks, "delta": sorted(delta[0] or [])}))
+    return 0
 
 
 def _run_check_command(args: argparse.Namespace) -> int:
@@ -2465,13 +2664,17 @@ def _run_check_command(args: argparse.Namespace) -> int:
         idle_timeout = float(args.idle_timeout) if args.idle_timeout is not None else None
         if bool(args.resource) != bool(args.resource_dir):
             raise ContractError("resource and resource-dir must be supplied together")
+        extra_resource = args.resource and not (
+            args.resource == LOCAL_CHECK_RESOURCE
+            and pathlib.Path(args.resource_dir).resolve() == _safe_check_root(project)
+        )
         lock = (
             devcrew_resources.ResourceLock(args.resource_dir, args.resource, project)
-            if args.resource
+            if extra_resource
             else contextlib.nullcontext()
         )
         with lock:
-            fd = lock.handle.fileno() if args.resource else None
+            fd = lock.handle.fileno() if extra_resource else None
             record, payload = _run_check(
                 project,
                 args.name,
@@ -2481,13 +2684,27 @@ def _run_check_command(args: argparse.Namespace) -> int:
                 fd,
                 execution_root,
                 args.task_id,
+                coverage=_load_json_object(args.coverage, "coverage") if args.coverage else None,
+                workers=args.workers,
+                resource=str(lock.path) if extra_resource else None,
+                exact_tree=args.exact_tree,
+                rerun_reason=args.rerun_reason,
             )
     except (ContractError, ValueError, OverflowError) as exc:
         return _json_error(str(exc))
     print(record)
     print(
         json.dumps(
-            {"status": payload["status"], "exit_code": payload["exit_code"], "log": payload["log"]}
+            {
+                "status": payload["status"],
+                "exit_code": payload["exit_code"],
+                "log": payload["log"],
+                "reused": payload.get("reused", False),
+                "reuse_basis": payload.get("reuse_basis"),
+                "control": payload["local_check"].get("control", "UNKNOWN"),
+                "scope": payload["local_check"]["scope"],
+                "workers": payload["local_check"]["workers"],
+            }
         )
     )
     return 0 if payload["status"] == "passed" else 1
@@ -2516,6 +2733,7 @@ def _verified_record(
     path_arg: str,
     *,
     current: bool = True,
+    allow_scope: bool = False,
     expected_execution_root: str | None = None,
     expected_task_id: str | None = None,
 ) -> tuple[pathlib.Path, dict[str, Any], pathlib.Path]:
@@ -2621,10 +2839,17 @@ def _verified_record(
     ):
         raise ContractError("record git_head_before is invalid")
     if current:
+        if "local_check" in data:
+            devcrew_testing.validate_current(data, execution)
+            devcrew_testing.require_latest(record, data, execution)
+            if data.get("environment_sha256") != devcrew_phase.environment_digest():
+                raise ContractError("record environment is stale")
         if data["git_head"] != _git_head(execution):
             raise ContractError("record Git HEAD is stale")
         checks_relative = checks.relative_to(project).as_posix() if execution == project else ""
-        if _fingerprint(execution, checks_relative) != data["worktree_fingerprint_after"]:
+        if _fingerprint(execution, checks_relative) != data["worktree_fingerprint_after"] and not (
+            allow_scope and devcrew_testing.scoped_record(data)
+        ):
             raise ContractError("record worktree fingerprint is stale")
     return record, data, project
 
@@ -2648,7 +2873,10 @@ def _verify_check(args: argparse.Namespace) -> int:
 def _reuse_check(args: argparse.Namespace) -> int:
     try:
         record, data, project = _verified_record(
-            args.record, expected_execution_root=args.execution_root, expected_task_id=args.task_id
+            args.record,
+            allow_scope=True,
+            expected_execution_root=args.execution_root,
+            expected_task_id=args.task_id,
         )
         execution = (
             _project(args.execution_root)
@@ -2657,7 +2885,18 @@ def _reuse_check(args: argparse.Namespace) -> int:
         )
         checks_relative = _state_paths(project)["checks"] if execution == project else ""
         state = _capture_state(execution, checks_relative=checks_relative)
-        if not devcrew_cost.reusable_check(data, state, args.command):
+        if (
+            "local_check" not in data
+            or data["local_check"].get("control") == "UNKNOWN"
+            or (
+                not devcrew_testing.scoped_record(data)
+                and data.get("candidate_tree_before") != _git_tree(execution)
+            )
+            or data.get("candidate_tree_after") != data.get("candidate_tree_before")
+            or not devcrew_cost.reusable_check(
+                data, state, args.command, scope_verified=devcrew_testing.scoped_record(data)
+            )
+        ):
             raise ContractError("record command or tree does not match required check")
         print(json.dumps({"reuse": True, "record": str(record), "command": data["command"]}))
         return 0
@@ -2697,6 +2936,13 @@ def _load_json_object(path: str, label: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ContractError(f"{label} must be a JSON object")
     return data
+
+
+def _phase_coverage(args: argparse.Namespace) -> int:
+    payload = _load_json_object(args.input, "phase coverage input")
+    result = devcrew_coverage.check_phase_coverage(payload)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["status"] == "PASS" else 1
 
 
 def _validate_plan(
@@ -3042,7 +3288,16 @@ def _flaky_hunt(args: argparse.Namespace) -> int:
             if remaining is not None and remaining <= 0:
                 break
             run_timeout = timeout if remaining is None else min(timeout, remaining)
-            record, payload = _run_check(project, args.name, args.command, run_timeout)
+            record, payload = _run_check(
+                project,
+                args.name,
+                args.command,
+                run_timeout,
+                task_id=args.task_id,
+                coverage=_load_json_object(args.coverage, "coverage") if args.coverage else None,
+                workers=args.workers,
+                rerun_reason=f"bounded flakiness sample {number} of {max_runs}",
+            )
             records.append(str(record))
             counts[payload["status"]] = counts.get(payload["status"], 0) + 1
             if payload["status"] == "failed":
@@ -3082,7 +3337,10 @@ def _flaky_hunt(args: argparse.Namespace) -> int:
 
 
 def _resource_status(args: argparse.Namespace) -> int:
-    print(json.dumps(devcrew_resources.status(args.resource_dir, args.name)))
+    if args.name == LOCAL_CHECK_RESOURCE:
+        print(json.dumps(devcrew_resources.local_status()))
+    else:
+        print(json.dumps(devcrew_resources.status(args.resource_dir, args.name)))
     return 0
 
 
@@ -3261,6 +3519,7 @@ def _cost_route(args: argparse.Namespace) -> int:
         args.role,
         args.risk,
         cost_mode=settings["cost_mode"],
+        implementation_complexity=args.implementation_complexity,
         escalation_reason=args.escalation_reason,
         retry_stage=args.retry_stage,
     )
@@ -3335,6 +3594,27 @@ def _context_report(args: argparse.Namespace) -> int:
         else devcrew_context.phase_report(agents)
     )
     print(json.dumps(report, ensure_ascii=False))
+    return 0
+
+
+def _dispatch_launch(args: argparse.Namespace) -> int:
+    project = _project(args.project)
+    if (
+        args.lifecycle == "ordinary"
+        and args.operation == "claim"
+        and _ordinary_formal_failure(project)
+    ):
+        raise ContractError("FORMAL_TASK_UNRESOLVED: cannot launch an ordinary agent")
+    result = devcrew_launch.transition(
+        project,
+        args.task_id,
+        args.lifecycle,
+        args.route_id,
+        args.operation,
+        _json_input(args.event) if args.event else None,
+        _state_paths(project)["memory"],
+    )
+    print(json.dumps(result, ensure_ascii=False))
     return 0
 
 
@@ -3480,6 +3760,16 @@ def build_parser() -> argparse.ArgumentParser:
     usage_report.add_argument("--task-id")
     usage_report.add_argument("--agents", required=True)
     usage_report.set_defaults(function=_context_report)
+    launch = sub.add_parser(
+        "dispatch", help="claim a launch, register a host observation, or reconcile it"
+    )
+    launch.add_argument("operation", choices=("claim", "observe", "recover", "finish"))
+    launch.add_argument("--project", required=True)
+    launch.add_argument("--task-id", required=True)
+    launch.add_argument("--lifecycle", choices=("formal", "ordinary"), required=True)
+    launch.add_argument("--route-id", required=True)
+    launch.add_argument("--event", help="JSON host observation or recovery evidence")
+    launch.set_defaults(function=_dispatch_launch)
     capacity_report = sub.add_parser("capacity-report")
     capacity_report.add_argument("--project", required=True)
     capacity_report.add_argument("--report", required=True)
@@ -3504,6 +3794,9 @@ def build_parser() -> argparse.ArgumentParser:
     cost.add_argument("--role", required=True, choices=("executor", "reviewer", "coordinator"))
     cost.add_argument("--risk", choices=devcrew_cost.RISKS, default="low")
     cost.add_argument("--retry-stage", type=int, default=0)
+    cost.add_argument(
+        "--implementation-complexity", choices=devcrew_cost.DIMENSIONS["implementation_complexity"]
+    )
     cost.add_argument("--escalation-reason", choices=devcrew_cost.ESCALATION_REASONS)
     cost.set_defaults(function=_cost_route)
     summary = sub.add_parser("check-summary")
@@ -3536,6 +3829,11 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor")
     doctor.add_argument("--project", required=True)
     doctor.set_defaults(function=_doctor)
+    selection = sub.add_parser("check-plan")
+    selection.add_argument("--project", required=True)
+    selection.add_argument("--task-id", required=True)
+    selection.add_argument("--lifecycle", choices=("ordinary", "phase"), required=True)
+    selection.set_defaults(function=_check_plan)
     check = sub.add_parser("run-check")
     check.add_argument("--project", required=True)
     check.add_argument("--execution-root")
@@ -3545,6 +3843,8 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--idle-timeout", default=None)
     check.add_argument("--resource")
     check.add_argument("--resource-dir")
+    check.add_argument("--rerun-reason", "--reason")
+    check.add_argument("--exact-tree", action="store_true")
     check.add_argument("command", nargs=argparse.REMAINDER)
     check.set_defaults(function=_run_check_command)
     resource = sub.add_parser("resource-status")
@@ -3590,6 +3890,7 @@ def build_parser() -> argparse.ArgumentParser:
     flaky = sub.add_parser("flaky-hunt")
     flaky.add_argument("--project", required=True)
     flaky.add_argument("--name", required=True)
+    flaky.add_argument("--task-id")
     flaky.add_argument("--max-runs", required=True)
     flaky.add_argument("--timeout", required=True)
     flaky.add_argument("--max-seconds", default=None)
@@ -3649,6 +3950,10 @@ def build_parser() -> argparse.ArgumentParser:
     phase.add_argument("--status", choices=tuple(sorted(devcrew_phase.STATUSES)))
     phase.add_argument("--evidence-record", action="append", default=[])
     phase.add_argument("--verification-bindings")
+    for runner in (check, flaky, phase):
+        runner.add_argument("--workers", type=int, default=devcrew_testing.DEFAULT_WORKERS)
+    for runner in (check, flaky):
+        runner.add_argument("--coverage")
     phase.add_argument("--report")
     phase.add_argument(
         "--environment-only",
@@ -3660,6 +3965,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="current environment fingerprint approved for environment-only reapproval",
     )
     phase.set_defaults(function=_phase_command)
+    phase_coverage = sub.add_parser(
+        "phase-coverage", help="check requirement and decision coverage for one phase"
+    )
+    phase_coverage.add_argument(
+        "--input", required=True, help="JSON snapshot for the selected phase"
+    )
+    phase_coverage.set_defaults(function=_phase_coverage)
     ordinary = sub.add_parser(
         "ordinary", help="ordinary current-chat task lifecycle without a candidate commit"
     )
@@ -3688,6 +4000,7 @@ def build_parser() -> argparse.ArgumentParser:
     ordinary.add_argument("--chat-context")
     ordinary.add_argument("--role", choices=("planner", "executor", "reviewer"))
     ordinary.add_argument("--runtime")
+    ordinary.add_argument("--escalation-reason", choices=devcrew_cost.EXECUTOR_ESCALATIONS)
     ordinary.add_argument("--role-contract")
     ordinary.add_argument("--requirements-scope", help="JSON file containing bounded planner paths")
     ordinary.add_argument("--executor-receipt-id")

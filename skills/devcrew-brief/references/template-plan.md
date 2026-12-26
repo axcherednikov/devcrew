@@ -27,6 +27,8 @@ Use a sketch in the project's language or pseudocode only when order, concurrenc
 
 For example, a CLI might verify output and exit status, a library its public return value, a user interface its state after an interaction, and a service its response. Choose the actual interface. Name fixtures and real dependencies only where the scenario needs them.
 
+Map changed behavior and affected dependencies to risks. Give the exact targeted commands and selectors, expected results, mandatory local checks and reasons for exclusions. Record the shared worker limit and run order. Identify existing full regression jobs in CI, triggers and gaps.
+
 ## Completion
 
 - <Acceptance criterion and the step or check that demonstrates it>

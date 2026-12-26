@@ -7,6 +7,7 @@ acceptance statements, plus event and message digests, but never prompt bytes.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -20,7 +21,8 @@ from contextvars import ContextVar
 from typing import Any
 
 import devcrew_fs as fs
-from devcrew_phase import valid_review_advisories
+import devcrew_testing
+from devcrew_phase import check_correction_budget, valid_review_advisories
 
 
 class OrdinaryError(ValueError):
@@ -79,6 +81,15 @@ def _task_path(project: pathlib.Path, task_id: str) -> pathlib.Path:
     if fs.is_link(path):
         raise OrdinaryError("ordinary task state must not be a symlink")
     return path
+
+
+def _locked_task_update(fn):
+    @functools.wraps(fn)
+    def locked(project, task_id, *args, **kwargs):
+        with _task_lock(_task_path(project, task_id)):
+            return fn(project, task_id, *args, **kwargs)
+
+    return locked
 
 
 def _namespace_lock_path(project: pathlib.Path, task_id: str) -> pathlib.Path:
@@ -264,6 +275,38 @@ def _verify_formal_handoff(value: dict) -> None:
         raise OrdinaryError("ordinary formal handoff history digest is invalid")
 
 
+def never_launched(dispatch):
+    launch = dispatch.get("launch")
+    return (
+        isinstance(launch, dict)
+        and launch.get("version") == 2
+        and launch.get("state") in {"PREPARED", "SUPERSEDED"}
+        and launch.get("attempts") == []
+        and dispatch.get("consumed") is False
+        and _digest(dispatch.get("prepared"))
+        == dispatch.get("payload_sha256")
+        == launch.get("contract_sha256")
+    )
+
+
+def settled_without_receipt(row):
+    from devcrew_launch import confirmed_non_delivery
+    from devcrew_reconcile import verified_void
+
+    if never_launched(row):
+        return True
+    if verified_void(row) or (
+        row.get("launch", {}).get("state") == "SUPERSEDED" and confirmed_non_delivery(row)
+    ):
+        if (
+            _digest(row.get("prepared")) != row["launch"]["contract_sha256"]
+            or row.get("payload_sha256") != row["launch"]["contract_sha256"]
+        ):
+            raise OrdinaryError("DISPATCH_CONTRACT_CHANGED")
+        return True
+    return False
+
+
 def _validate_writer_statuses(value: dict, observation: dict) -> None:
     """Require terminal host evidence for every issued writer, including archived cycles."""
     writer_ids = set()
@@ -291,6 +334,10 @@ def _validate_writer_statuses(value: dict, observation: dict) -> None:
                     raise OrdinaryError(
                         "ORDINARY_SOURCE_GAP_OBSERVATION_INVALID: archived issuance record is malformed"
                     )
+                if settled_without_receipt(dispatch):
+                    if dispatch["launch"]["state"] == "VOIDED":
+                        writer_ids.add(dispatch["launch"]["attempts"][-1]["terminal"]["agent_id"])
+                    continue
                 route_id = dispatch.get("ROUTE_ID", dispatch.get("route_id"))
                 if not isinstance(route_id, str) or route_id not in receipt_routes:
                     raise OrdinaryError(
@@ -310,6 +357,9 @@ def _validate_writer_statuses(value: dict, observation: dict) -> None:
         agent_id = followup.get("origin_agent_id")
         if isinstance(agent_id, str) and agent_id:
             writer_ids.add(agent_id)
+    for row in value.get("issued_dispatches", []):
+        if row.get("launch", {}).get("state") == "VOIDED" and settled_without_receipt(row):
+            writer_ids.add(row["launch"]["attempts"][-1]["terminal"]["agent_id"])
     statuses = observation.get("writer_statuses")
     terminal = {"completed", "failed", "cancelled", "stopped"}
     if (
@@ -971,6 +1021,7 @@ def seal_for_formal_handoff(project: pathlib.Path, task_id: str, payload: Any) -
             isinstance(item, dict)
             and item.get("cycle_id", 0) == current
             and not item.get("consumed")
+            and not settled_without_receipt(item)
             for item in value.get("issued_dispatches", [])
         ):
             raise OrdinaryError(
@@ -991,6 +1042,29 @@ def seal_for_formal_handoff(project: pathlib.Path, task_id: str, payload: Any) -
         _verify_formal_handoff(value)
         _write_unlocked(path, value)
         return seal
+
+
+def _executor_checkout(project, value):
+    """Ordinary execution owns the current checkout, never a caller-provided path."""
+    import devcrew_worktree
+
+    root = devcrew_worktree._repository_details(project)[0]
+    identity = value.get("checkout_identity")
+    if root != project.resolve() or (
+        identity is not None
+        and (not isinstance(identity, dict) or identity.get("root") != str(root))
+    ):
+        raise OrdinaryError("TASK_WORKTREE_INVALID: ordinary checkout differs from the task root")
+    return {"PROJECT_ROOT": str(root), "TASK_WORKTREE_ROOT": str(root)}
+
+
+def _executor_location(prepared):
+    message = prepared["spawn"]["message"]
+    for line in message.split("\n"):
+        if line.startswith("ORDINARY_CURRENT_CHAT: "):
+            assignment = json.loads(line.partition(": ")[2])
+            return {key: assignment.get(key) for key in ("PROJECT_ROOT", "TASK_WORKTREE_ROOT")}
+    raise OrdinaryError("TASK_WORKTREE_INVALID: ordinary assignment missing")
 
 
 def dispatch(project: pathlib.Path, task_id: str, role: str, *, value: dict | None = None) -> dict:
@@ -1030,6 +1104,21 @@ def dispatch(project: pathlib.Path, task_id: str, role: str, *, value: dict | No
             raise OrdinaryError("ordinary executor/reviewer requires an accepted technical plan")
         result["ACCEPTED_TECHNICAL_PLAN"] = plan["report"]
         result["PLAN_SHA256"] = plan["sha256"]
+    if role == "executor":
+        result.update(_executor_checkout(project, value))
+    if role == "reviewer" and value.get("candidate"):
+        result["VERIFICATION_EVIDENCE"] = value["candidate"]["evidence"]
+        prior = [
+            {
+                "CANDIDATE_ID": review["CANDIDATE_ID"],
+                "FINDINGS": review["FINDINGS"],
+                "ADVISORIES": review.get("ADVISORIES", []),
+            }
+            for cycle in value.get("cycles", [])
+            if (review := cycle.get("review"))
+        ]
+        if prior:
+            result["PRIOR_REVIEWS"] = prior
     return result
 
 
@@ -1222,6 +1311,8 @@ def _plan_report(value: dict, report: Any) -> dict:
         "routing_required", False
     )
     expected = required | ({"ROUTING"} if routing_present else set())
+    if isinstance(report, dict) and "COVERAGE" in report:
+        expected.add("COVERAGE")
     if (
         not isinstance(report, dict)
         or set(report) != expected
@@ -1252,6 +1343,11 @@ def _plan_report(value: dict, report: Any) -> dict:
             or any(part in ("", ".", "..") for part in normalized.split("/"))
         ):
             raise OrdinaryError("ordinary plan owned scope is invalid")
+    if "COVERAGE" in report or value["status"] in {"PLANNING", "PLAN_REPORTED"}:
+        try:
+            devcrew_testing.coverage(report.get("COVERAGE"), owned=report["OWNED_SCOPE"])
+        except ValueError as exc:
+            raise OrdinaryError(str(exc)) from exc
     if routing_present:
         routing = _routing(report.get("ROUTING"))
         # Risk and each complexity are separately observed facts: high risk
@@ -1261,6 +1357,7 @@ def _plan_report(value: dict, report: Any) -> dict:
     return report
 
 
+@_locked_task_update
 def submit_plan(project: pathlib.Path, task_id: str, report: Any) -> dict:
     path = _task_path(project, task_id)
     value = _read(path)
@@ -1278,6 +1375,7 @@ def submit_plan(project: pathlib.Path, task_id: str, report: Any) -> dict:
     return value["plan"]
 
 
+@_locked_task_update
 def accept_plan(project: pathlib.Path, task_id: str, plan_sha256: str | None) -> dict:
     path = _task_path(project, task_id)
     value = _read(path)
@@ -1384,7 +1482,7 @@ def _planner_receipt(value: dict, plan: dict) -> dict:
             found.append(item)
     if len(found) != 1:
         raise OrdinaryError("ordinary accepted plan planner receipt is unavailable or ambiguous")
-    receipt = found[0]
+    receipt = _checked_agent_receipt(value, found[0])
     origin = plan.get("historical_origin")
     if origin is not None:
         if (
@@ -1438,6 +1536,7 @@ def _planner_receipt(value: dict, plan: dict) -> dict:
     return receipt
 
 
+@_locked_task_update
 def issue_dispatch(
     project: pathlib.Path,
     task_id: str,
@@ -1446,10 +1545,17 @@ def issue_dispatch(
     role_contract: str | None = None,
     memory_relative: str = "memory",
     requirements_scope: list[str] | None = None,
+    *,
+    escalation_reason: str | None = None,
 ) -> dict:
     """Prepare a host-routable payload; only a later observed spawn is a receipt."""
     from devcrew_context import _build_routed_spawn
-    from devcrew_cost import route
+    from devcrew_cost import EXECUTOR_ESCALATIONS, route
+
+    if escalation_reason is not None and (
+        role != "executor" or escalation_reason not in EXECUTOR_ESCALATIONS
+    ):
+        raise OrdinaryError("invalid ordinary executor escalation")
 
     path = _task_path(project, task_id)
     value = _read(path)
@@ -1472,9 +1578,7 @@ def issue_dispatch(
             raise OrdinaryError("ordinary executor route is stale")
         _plan(value)
     if role == "planner":
-        if requirements_scope is None:
-            requirements_scope = []
-        else:
+        if requirements_scope is not None:
             from devcrew_requirements import normalize_scope_paths
 
             try:
@@ -1501,12 +1605,11 @@ def issue_dispatch(
             and requirements_scope != prior[-1].get("requirements_binding", {}).get("scope_paths")
         ):
             raise OrdinaryError("ordinary planner scope is pinned for this cycle")
-        if requirements_scope is None and prior:
-            requirements_scope = prior[-1].get("requirements_binding", {}).get("scope_paths")
-        if requirements_scope is not None:
-            if value.get("planner_requirements_scope") not in (None, requirements_scope):
-                raise OrdinaryError("ordinary planner scope is pinned for this cycle")
-            value["planner_requirements_scope"] = requirements_scope
+        if requirements_scope is None:
+            requirements_scope = prior[-1]["requirements_binding"]["scope_paths"] if prior else []
+        if value.get("planner_requirements_scope") not in (None, requirements_scope):
+            raise OrdinaryError("ordinary planner scope is pinned for this cycle")
+        value["planner_requirements_scope"] = requirements_scope
     elif requirements_scope is not None:
         raise OrdinaryError(
             "ENGINEERING_REQUIREMENTS_SCOPE_OVERRIDE_FORBIDDEN: executor/reviewer scope comes from accepted OWNED_SCOPE"
@@ -1530,11 +1633,11 @@ def issue_dispatch(
             if task_class == "SYSTEMIC_REPLAN"
             else "repeated_failure"
             if role == "reviewer" and value.get("retry_stage", 0) == 3
-            else None
+            else escalation_reason
         ),
         retry_stage=value.get("retry_stage", 0),
     )
-    if selection.get("RESOLUTION_STATUS") != "RESOLVED":
+    if not selection.get("RESOLVED_MODEL"):
         raise OrdinaryError("AGENT_RUNTIME_REQUIRED: ordinary role route is unavailable")
     message = "ORDINARY_CURRENT_CHAT: " + json.dumps(
         dispatch(project, task_id, role, value=value), ensure_ascii=False, sort_keys=True
@@ -1566,68 +1669,51 @@ def issue_dispatch(
     )
     prepared["spawn"]["task_name"] += "_" + prepared["route"]["ROUTE_ID"]
     issued = value.setdefault("issued_dispatches", [])
-    issued.append(
-        _bind_cycle(
-            value,
-            {
-                "route_id": prepared["route"]["ROUTE_ID"],
-                "role": role,
-                "task_class": task_class,
-                "prepared": prepared,
-                "payload_sha256": _digest(prepared),
-                "state_binding": _dispatch_binding(value, source),
-                "requirements_binding": requirements_binding,
-                "consumed": False,
-            },
-        )
+    from devcrew_launch import new_launch_fields, reusable_route
+
+    followup = value.get("followup") or {}
+    if role == "executor" and followup.get("issued"):
+        if not followup.get("used"):
+            raise OrdinaryError("ORDINARY_FOLLOWUP_PENDING: reconcile the issued continuation")
+        if runtime.get("dispatch_protocol", 2) != 1:
+            raise OrdinaryError("ORDINARY_FOLLOWUP_REGISTERED: resume with its legacy receipt")
+    launch_fields = new_launch_fields(runtime, prepared, issued)
+    record = _bind_cycle(
+        value,
+        {
+            "route_id": prepared["route"]["ROUTE_ID"],
+            "role": role,
+            "task_class": task_class,
+            "prepared": prepared,
+            **launch_fields,
+            "payload_sha256": _digest(prepared),
+            "state_binding": _dispatch_binding(value, source),
+            "requirements_binding": requirements_binding,
+            "consumed": False,
+        },
     )
+    request = {"runtime": runtime, "requirements": requirements_binding}
+    if role in {"executor", "reviewer"}:
+        # A policy upgrade must supersede an unclaimed older assignment.
+        request["model"] = selection["RESOLVED_MODEL"]
+        request["class"] = selection["MODEL_CLASS"]
+        request["assignment"] = prepared["spawn"]["message"].rsplit("\nMODEL_ROUTE:", 1)[0]
+        request["effort"] = selection["REASONING_EFFORT"]
+    prior = reusable_route(issued, record, request, runtime)
+    if prior is not None:
+        return prior["prepared"]
+    issued.append(record)
     _write(path, value)
     return prepared
 
 
-def record_spawn(
-    project: pathlib.Path, task_id: str, report: Any, memory_relative: str = "memory"
-) -> dict:
-    """Persist an actual host observation after the host performed the spawn."""
-    path = _task_path(project, task_id)
-    value = _read(path)
-    required = {
-        "ROUTE_ID",
-        "ROLE",
-        "AGENT_ID",
-        "MODEL",
-        "REASONING_EFFORT",
-        "FORK_TURNS",
-        "SPAWN_PAYLOAD_SHA256",
-    }
-    if (
-        not isinstance(report, dict)
-        or set(report) != required
-        or report.get("FORK_TURNS") != "none"
-    ):
-        raise OrdinaryError("ordinary spawn report is invalid")
-    matches = [
-        item
-        for item in value.get("issued_dispatches", [])
-        if isinstance(item, dict) and item.get("route_id") == report["ROUTE_ID"]
-    ]
-    if len(matches) != 1 or matches[0].get("consumed"):
-        raise OrdinaryError("ordinary route is missing, ambiguous, or already consumed")
-    issued = matches[0]
-    prepared = issued.get("prepared", {})
-    route = prepared.get("route", {})
-    if (
-        report.get("ROLE") != issued.get("role")
-        or not isinstance(report.get("AGENT_ID"), str)
-        or not report["AGENT_ID"].strip()
-        or report.get("MODEL") != route.get("RESOLVED_MODEL")
-        or report.get("REASONING_EFFORT") != route.get("REASONING_EFFORT")
-    ):
-        raise OrdinaryError("ordinary spawn observation differs from its routed payload")
+def _validate_issued_dispatch(project, value, issued, memory_relative):
+    if issued.get("payload_sha256") != _digest(issued.get("prepared")):
+        raise OrdinaryError("ordinary issued package digest differs")
+    if value.get("formal_handoff") is not None:
+        raise OrdinaryError("ORDINARY_TASK_SEALED")
     source = _source(value)
-    if report.get("SPAWN_PAYLOAD_SHA256") != issued.get("payload_sha256") or issued.get(
-        "state_binding"
-    ) != _dispatch_binding(value, source):
+    if issued.get("state_binding") != _dispatch_binding(value, source):
         raise OrdinaryError("ordinary spawn observation has a stale or altered routed payload")
     task_class = issued.get(
         "task_class",
@@ -1669,14 +1755,81 @@ def record_spawn(
     )
     if current_requirements != issued.get("requirements_binding"):
         raise OrdinaryError("ordinary engineering requirements changed after routed issuance")
+
+
+@_locked_task_update
+def record_spawn(
+    project: pathlib.Path, task_id: str, report: Any, memory_relative: str = "memory"
+) -> dict:
+    """Persist an actual host observation after the host performed the spawn."""
+    path = _task_path(project, task_id)
+    value = _read(path)
+    required = {
+        "ROUTE_ID",
+        "ROLE",
+        "AGENT_ID",
+        "MODEL",
+        "REASONING_EFFORT",
+        "FORK_TURNS",
+        "SPAWN_PAYLOAD_SHA256",
+    }
+    if (
+        not isinstance(report, dict)
+        or set(report) != required
+        or report.get("FORK_TURNS") != "none"
+    ):
+        raise OrdinaryError("ordinary spawn report is invalid")
+    matches = [
+        item
+        for item in value.get("issued_dispatches", [])
+        if isinstance(item, dict) and item.get("route_id") == report["ROUTE_ID"]
+    ]
+    if len(matches) != 1 or matches[0].get("consumed"):
+        raise OrdinaryError("ordinary route is missing, ambiguous, or already consumed")
+    issued = matches[0]
+    prepared = issued.get("prepared", {})
+    route = prepared.get("route", {})
+    if (
+        report.get("ROLE") != issued.get("role")
+        or not isinstance(report.get("AGENT_ID"), str)
+        or not report["AGENT_ID"].strip()
+        or report.get("MODEL") != route.get("RESOLVED_MODEL")
+        or report.get("REASONING_EFFORT") != route.get("REASONING_EFFORT")
+    ):
+        raise OrdinaryError("ordinary spawn observation differs from its routed payload")
+    from devcrew_launch import require_observed
+    from devcrew_reconcile import reject_quarantined_agent
+
+    reject_quarantined_agent(value["issued_dispatches"], report["AGENT_ID"])
+    require_observed(issued, report)
+    expected_digest = (
+        _digest(prepared["spawn"]) if "launch" in issued else issued.get("payload_sha256")
+    )
+    if report.get("SPAWN_PAYLOAD_SHA256") != expected_digest:
+        raise OrdinaryError("ordinary spawn observation has a stale or altered routed payload")
+    _validate_issued_dispatch(project, value, issued, memory_relative)
+    if "launch" in issued and any(
+        item.get("AGENT_ID") == report["AGENT_ID"] for item in value.get("spawn_receipts", [])
+    ):
+        raise OrdinaryError("ordinary launch requires a fresh agent identity")
     issued["consumed"] = True
     if issued.get("cycle_id", 0) != _cycle_id(value):
         raise OrdinaryError("ordinary spawn observation belongs to an archived cycle")
     receipt = _bind_cycle(
         value, {"id": _digest({**report, "cycle_id": _cycle_id(value)}), **report}
     )
+    from devcrew_launch import mark_registered
+
+    mark_registered(issued, receipt, receipt["id"])
     value.setdefault("spawn_receipts", []).append(receipt)
     _write(path, value)
+    return receipt
+
+
+def _checked_agent_receipt(value, receipt):
+    from devcrew_reconcile import reject_quarantined_agent
+
+    reject_quarantined_agent(value.get("issued_dispatches", []), receipt.get("AGENT_ID"))
     return receipt
 
 
@@ -1690,7 +1843,7 @@ def _receipt(value: dict, receipt_id: str, role: str) -> dict:
     ]
     if len(matches) != 1 or matches[0].get("ROLE") != role:
         raise OrdinaryError("ordinary routed spawn receipt is missing or has the wrong role")
-    return matches[0]
+    return _checked_agent_receipt(value, matches[0])
 
 
 def _role_receipt(value: dict, role: str) -> dict:
@@ -1703,7 +1856,7 @@ def _role_receipt(value: dict, role: str) -> dict:
     ]
     if not receipts:
         raise OrdinaryError(f"ordinary candidate requires a routed {role} receipt")
-    return receipts[-1]
+    return _checked_agent_receipt(value, receipts[-1])
 
 
 def _verify_candidate_evidence(
@@ -1720,15 +1873,21 @@ def _verify_candidate_evidence(
         ):
             raise OrdinaryError("ordinary candidate evidence is malformed")
         record, data, _ = verify(
-            snapshot["record"], expected_execution_root=str(project), expected_task_id=task_id
+            snapshot["record"],
+            allow_scope=True,
+            expected_execution_root=str(project),
+            expected_task_id=task_id,
         )
         if hashlib.sha256(record.read_bytes()).hexdigest() != snapshot["sha256"]:
             raise OrdinaryError("ordinary candidate evidence was replaced after verification")
         if (
             data.get("git_head_before") != state["git_head"]
             or data.get("git_head") != state["git_head"]
-            or data.get("worktree_fingerprint_before") != state["worktree_fingerprint"]
-            or data.get("worktree_fingerprint_after") != state["worktree_fingerprint"]
+            or data.get("worktree_fingerprint_before") != data.get("worktree_fingerprint_after")
+            or (
+                data.get("worktree_fingerprint_after") != state["worktree_fingerprint"]
+                and not devcrew_testing.scoped_record(data)
+            )
         ):
             raise OrdinaryError("ordinary evidence does not cover the unchanged candidate state")
 
@@ -1782,10 +1941,24 @@ def _changed_candidate_paths(candidate_value: dict, state: dict) -> list[str]:
     )
 
 
+def repair_delta(value, state):
+    if value.get("cycles") and value["cycles"][-1]["reason"] == "LOCAL_FIX":
+        previous = value["cycles"][-1]["candidate"]
+        if "files" not in previous and "cycle_id" not in previous:
+            # Pre-cycle candidates have no file inventory. Require all planned
+            # checks again instead of inferring which supplements are safe to skip.
+            return None, set()
+        return _changed_candidate_paths(previous, state), {
+            item["sha256"] for item in previous["evidence"]
+        }
+    return None, set()
+
+
 def _inside_scope(path: str, scope: list[str]) -> bool:
     return any(path == item or path.startswith(item + "/") for item in scope)
 
 
+@_locked_task_update
 def candidate(
     project: pathlib.Path,
     task_id: str,
@@ -1806,18 +1979,22 @@ def candidate(
     planner = _planner_receipt(value, plan)
     if not isinstance(evidence, list) or not evidence:
         raise OrdinaryError("ordinary candidate requires verification evidence")
-    refs, snapshots = [], []
+    refs, snapshots, records = [], [], []
     for ref in evidence:
         record, data, _ = verify(
-            ref, expected_execution_root=str(project), expected_task_id=task_id
+            ref, allow_scope=True, expected_execution_root=str(project), expected_task_id=task_id
         )
         if (
             data.get("git_head_before") != state["git_head"]
             or data.get("git_head") != state["git_head"]
-            or data.get("worktree_fingerprint_before") != state["worktree_fingerprint"]
-            or data.get("worktree_fingerprint_after") != state["worktree_fingerprint"]
+            or data.get("worktree_fingerprint_before") != data.get("worktree_fingerprint_after")
+            or (
+                data.get("worktree_fingerprint_after") != state["worktree_fingerprint"]
+                and not devcrew_testing.scoped_record(data)
+            )
         ):
             raise OrdinaryError("ordinary evidence does not cover the unchanged candidate state")
+        records.append(data)
         refs.append(str(record))
         snapshots.append(
             {
@@ -1825,10 +2002,26 @@ def candidate(
                 "sha256": hashlib.sha256(record.read_bytes()).hexdigest(),
                 "command": data.get("command"),
                 "log_sha256": data.get("log_sha256"),
+                **(
+                    {
+                        "reuse_basis": "impact",
+                        "source_fingerprint": data["worktree_fingerprint_after"],
+                    }
+                    if data.get("worktree_fingerprint_after") != state["worktree_fingerprint"]
+                    else {}
+                ),
             }
         )
     if not isinstance(state.get("files"), list):
         raise OrdinaryError("ordinary candidate requires a captured file-state baseline")
+    coverage = plan["report"].get("COVERAGE")
+    if coverage is None:
+        raise OrdinaryError("CHECK_COVERAGE_REQUIRED: replan this legacy task before execution")
+    changed = repair_delta(value, state)
+    try:
+        devcrew_testing.require_evidence(coverage, records, changed, project, project, task_id)
+    except ValueError as exc:
+        raise OrdinaryError(str(exc)) from exc
     identity = {
         "cycle_id": _cycle_id(value),
         "base_sha": value["base_sha"],
@@ -1885,6 +2078,7 @@ def review_start(
         "ACCEPTANCE": source["acceptance"],
         "ACCEPTED_TECHNICAL_PLAN": plan["report"],
         "PLAN_SHA256": plan["sha256"],
+        "VERIFICATION_EVIDENCE": candidate["evidence"],
         "HOST_SOURCE_ACCESS": {
             **source["host_source_access"],
             "message_sha256": source["message_sha256"],
@@ -1926,6 +2120,7 @@ def _source_review(source: dict, review: Any, expected_ids: set[str]) -> None:
         raise OrdinaryError("ordinary reviewer source omissions are invalid")
 
 
+@_locked_task_update
 def submit_review(
     project: pathlib.Path,
     task_id: str,
@@ -1978,6 +2173,9 @@ def submit_review(
     }:
         raise OrdinaryError("ordinary FAIL requires a recovery classification")
     reviewer = _receipt(value, report.get("SPAWN_RECEIPT_ID"), "reviewer")
+    from devcrew_reconcile import reject_quarantined_agent
+
+    reject_quarantined_agent(value.get("issued_dispatches", []), value.get("executor_id"))
     if reviewer["AGENT_ID"] == value.get("executor_id"):
         raise OrdinaryError("ordinary reviewer must be independent from executor")
     expected_ids = {item["id"] for item in _effective_requirements(value)[0]}
@@ -2018,6 +2216,14 @@ def _review(value: dict, candidate: dict) -> dict:
         raise OrdinaryError("ordinary review report omitted requirements")
     _source_review(source, report.get("SOURCE_REVIEW"), expected_ids)
     reviewer = _receipt(value, report.get("SPAWN_RECEIPT_ID"), "reviewer")
+    if "executor_receipt_id" in candidate:
+        executor = _receipt(value, candidate["executor_receipt_id"], "executor")
+        if executor["AGENT_ID"] != value.get("executor_id"):
+            raise OrdinaryError("ordinary candidate executor identity is inconsistent")
+    else:
+        from devcrew_reconcile import reject_quarantined_agent
+
+        reject_quarantined_agent(value.get("issued_dispatches", []), value.get("executor_id"))
     if reviewer["AGENT_ID"] == value.get("executor_id"):
         raise OrdinaryError("ordinary review report is not independent")
     if report.get("VERDICT") not in {"PASS", "FAIL"} or not isinstance(
@@ -2040,6 +2246,7 @@ def _review(value: dict, candidate: dict) -> dict:
     return review
 
 
+@_locked_task_update
 def accept(
     project: pathlib.Path, task_id: str, state: dict, verify, memory_relative: str = "memory"
 ) -> dict:
@@ -2072,6 +2279,7 @@ def accept(
     }
 
 
+@_locked_task_update
 def attach_routing(project: pathlib.Path, task_id: str, routing: Any) -> dict:
     """Explicitly enrich a v0.18 record without replacing its history."""
     path = _task_path(project, task_id)
@@ -2166,6 +2374,7 @@ def _continuation(value: dict, report: Any) -> dict:
     return report
 
 
+@_locked_task_update
 def continue_cycle(
     project: pathlib.Path,
     task_id: str,
@@ -2298,6 +2507,7 @@ def continue_cycle(
     )
     if isinstance(review, dict) and review.get("VERDICT") == "FAIL":
         failed += 1
+    check_correction_budget(len(value.get("cycles", [])))
     if failed >= 2:
         previous_signatures = set()
         for item in value.get("cycles", []):
@@ -2377,6 +2587,7 @@ def continue_cycle(
     }
 
 
+@_locked_task_update
 def executor_followup(project: pathlib.Path, task_id: str) -> dict:
     path = _task_path(project, task_id)
     value = _read(path)
@@ -2390,6 +2601,8 @@ def executor_followup(project: pathlib.Path, task_id: str) -> dict:
         or followup.get("used")
     ):
         raise OrdinaryError("ordinary executor followup is unavailable")
+    if any("launch" in row for row in value.get("issued_dispatches", [])):
+        raise OrdinaryError("DISPATCH_PROTOCOL_REQUIRED: issue a fresh claimed repair executor")
     payload = {
         "TASK_ID": task_id,
         "CYCLE_ID": _cycle_id(value),
@@ -2410,6 +2623,7 @@ def executor_followup(project: pathlib.Path, task_id: str) -> dict:
     return payload
 
 
+@_locked_task_update
 def record_executor_followup(
     project: pathlib.Path, task_id: str, report: Any, memory_relative: str = "memory"
 ) -> dict:
@@ -2445,6 +2659,9 @@ def record_executor_followup(
         or followup.get("state_binding") != _dispatch_binding(value, source)
     ):
         raise OrdinaryError("ordinary executor followup observation is invalid")
+    from devcrew_reconcile import reject_quarantined_agent
+
+    reject_quarantined_agent(value.get("issued_dispatches", []), report["AGENT_ID"])
     receipt = _bind_cycle(
         value,
         {

@@ -7,6 +7,8 @@ description: "Save context on request, when handing work over, or when resuming 
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 When recovering a supervised visible-chat handoff, reconcile its existing coordinate inventory against native thread IDs/status/recent messages, action identity, current writer and checkout/branch/revision, source/approval references, and evidence freshness before another action. Preserve prepared/sent/confirmed/uncertain state and actual receipts; never blindly repeat a create or message after an ambiguous result.
 
 Apply the shared [task readiness rule](../devcrew-task/references/task-readiness.md) to bound the requested session handoff or recovery and preserve its existing task authority.

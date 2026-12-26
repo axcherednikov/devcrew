@@ -78,9 +78,12 @@ class ProductOnboardContract(unittest.TestCase):
             with self.subTest(section=section):
                 self.assertIn(f"`{section}`", self.skill)
 
-    def test_readers_are_read_only_and_minimum_sufficient_bounded_models(self):
+    def test_readers_are_read_only_and_minimum_sufficient_cost_aware(self):
         self.assertIn("minimum sufficient read-only researcher(s)", self.skill)
-        self.assertIn("Default researchers to a bounded model at low/medium effort", self.skill)
+        self.assertIn(
+            "Default researchers to standard/medium, reserving economy/low for trivial lookups",
+            self.skill,
+        )
         self.assertIn("read-only", self.skill)
         self.assertIn("No model or high effort is mandatory", self.skill)
         self.assertNotRegex(self.skill, r"(?i)always (?:use|spawn) (?:four|five|4|5)")

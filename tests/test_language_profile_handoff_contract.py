@@ -78,7 +78,10 @@ class LanguageProfileHandoffContract(unittest.TestCase):
     def test_cost_policy_keeps_dynamic_routing_and_context_minimal(self):
         cost = (ROOT / "docs/cost-policy.md").read_text()
         self.assertIn("`economy` remains the default", cost)
-        self.assertIn("NORMAL / COMPLEX AGENT EXECUTION executor | bounded / medium |", cost)
+        self.assertIn(
+            "NORMAL executor | standard / medium",
+            cost,
+        )
         self.assertIn("not the run history, full brief", cost)
         self.assertIn("unrelated ADRs or logs", cost)
 

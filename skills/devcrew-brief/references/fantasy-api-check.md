@@ -1,5 +1,7 @@
 # Verify interfaces referenced by the brief
 
+Use `economy` only for low-risk exact symbol lookup. Compatibility analysis requires at least `standard`. For delegation, select explicit model and effort under the [cost policy](../../../docs/cost-policy.md).
+
 Use this check after drafting and before handoff when the brief relies on an existing interface, tool, dependency, data format, or behavior. New functionality must be clearly identified as proposed. A proven precedent can still have a different contract from the one this task needs.
 
 ## Gather claims

@@ -97,18 +97,19 @@ class DispatchReceiptContract(unittest.TestCase):
             runtime = {
                 "models": [
                     {
-                        "id": "bounded-test",
-                        "capabilities": ["bounded"],
+                        "id": "work-model",
+                        "capabilities": ["standard"],
                         "efforts": ["low", "medium"],
                     },
                     {
-                        "id": "strong-test",
+                        "id": "review-model",
                         "capabilities": ["strong"],
                         "efforts": ["low", "medium", "high"],
                     },
                 ],
                 "roles": {"decision-agent": {"available": True, "supports_overrides": True}},
                 "generic_available": True,
+                "dispatch_protocol": 1,
                 "explicit_model_effort": True,
             }
             prepared = devcrew_context.routed_spawn(
@@ -207,18 +208,19 @@ class DispatchReceiptContract(unittest.TestCase):
             "runtime": {
                 "models": [
                     {
-                        "id": "bounded-test",
-                        "capabilities": ["bounded"],
+                        "id": "work-model",
+                        "capabilities": ["standard"],
                         "efforts": ["low", "medium"],
                     },
                     {
-                        "id": "strong-test",
+                        "id": "review-model",
                         "capabilities": ["strong"],
                         "efforts": ["low", "medium", "high"],
                     },
                 ],
                 "roles": {},
                 "generic_available": True,
+                "dispatch_protocol": 1,
                 "explicit_model_effort": True,
             },
             "route_options": {"task_class": "PLAN", "decision_complexity": "NORMAL", "risk": "low"},
@@ -285,18 +287,19 @@ class DispatchReceiptContract(unittest.TestCase):
             "runtime": {
                 "models": [
                     {
-                        "id": "bounded-test",
-                        "capabilities": ["bounded"],
+                        "id": "work-model",
+                        "capabilities": ["standard"],
                         "efforts": ["low", "medium"],
                     },
                     {
-                        "id": "strong-test",
+                        "id": "review-model",
                         "capabilities": ["strong"],
                         "efforts": ["low", "medium", "high"],
                     },
                 ],
                 "roles": {},
                 "generic_available": True,
+                "dispatch_protocol": 1,
                 "explicit_model_effort": True,
             },
             "route_options": {"task_class": "PLAN", "decision_complexity": "NORMAL", "risk": "low"},
@@ -358,7 +361,7 @@ class DispatchReceiptContract(unittest.TestCase):
             route = {
                 "ROUTE_ID": "r-2",
                 "ROLE": "reviewer",
-                "RESOLVED_MODEL": "strong-test",
+                "RESOLVED_MODEL": "review-model",
                 "REASONING_EFFORT": "high",
                 "TASK_CLASS": "REVIEW",
                 "COORDINATION_COMPLEXITY": None,
@@ -379,7 +382,7 @@ class DispatchReceiptContract(unittest.TestCase):
                         "PHASE_ID": "P1",
                         "AGENT_ID": "agent-2",
                         "FORK_TURNS": "all",
-                        "SPAWN_MODEL": "strong-test",
+                        "SPAWN_MODEL": "review-model",
                         "SPAWN_REASONING_EFFORT": "high",
                         "SPAWN_MODE": "generic",
                         "PREPARED": {"route": route, "dispatch": {"SPAWN_MODE": "generic"}},

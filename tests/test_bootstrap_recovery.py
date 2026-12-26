@@ -402,6 +402,7 @@ class BootstrapRecoveryTests(unittest.TestCase):
         plan = json.loads(json.dumps(fixture.manifest))
         plan = devcrew_phase.validate_manifest(plan, fixture.receipt)
         for phase in plan["phases"]:
+            lifecycle.cover_phase(phase)
             devcrew_phase.pin_verification(phase)
         intent, assessment = fixture._v2_intent(plan)
         intent["planning_assessment"] = {"status": "NOT_ASSESSED", "assessment": None}

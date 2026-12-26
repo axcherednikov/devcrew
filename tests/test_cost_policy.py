@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 
+from devcrew_test_helpers import fixture_cli
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -17,12 +19,17 @@ import test_phase_review_lifecycle as phase_review
 class CostPolicy(unittest.TestCase):
     def runtime(self, deep=True):
         models = [
-            {"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low", "medium"]},
-            {"id": "strong-test", "capabilities": ["strong"], "efforts": ["low", "medium", "high"]},
+            {"id": "tiny", "capabilities": ["economy"], "efforts": ["low", "medium"]},
+            {"id": "work-model", "capabilities": ["standard"], "efforts": ["low", "medium"]},
+            {
+                "id": "review-model",
+                "capabilities": ["strong"],
+                "efforts": ["low", "medium", "high"],
+            },
         ]
         if deep:
             models.append(
-                {"id": "deep-test", "capabilities": ["strong", "deep"], "efforts": ["high"]}
+                {"id": "design-model", "capabilities": ["strong", "deep"], "efforts": ["high"]}
             )
         return {"models": models}
 
@@ -30,42 +37,142 @@ class CostPolicy(unittest.TestCase):
         result = cost.route(role, runtime=self.runtime(), **kwargs)
         return result["RESOLVED_MODEL"], result["REASONING_EFFORT"]
 
-    def test_any_qualified_model_can_be_selected_by_runtime_priority(self):
-        for role, capability in (("executor", "bounded"), ("reviewer", "strong")):
-            with self.subTest(role=role):
-                runtime = {
-                    "models": [
-                        {
-                            "id": "provider/model-a",
-                            "capabilities": [capability],
-                            "efforts": ["medium"],
-                        },
-                        {
-                            "id": "local/model-b",
-                            "capabilities": [capability],
-                            "efforts": ["medium"],
-                        },
-                    ]
+    def test_coordinator_choice_and_cost_order_are_version_independent(self):
+        runtime = self.runtime()
+        runtime["models"][1]["cost_rank"] = 2
+        runtime["models"].extend(
+            [
+                {
+                    "id": "future-model",
+                    "capabilities": ["standard", "strong"],
+                    "efforts": ["medium", "high", "persistent"],
+                    "cost_rank": 1,
+                },
+                {
+                    "id": "expensive",
+                    "capabilities": ["standard"],
+                    "efforts": ["medium"],
+                    "cost_rank": 4,
+                    "priority": 50,
+                },
+            ]
+        )
+        self.assertEqual(cost.route("executor", runtime=runtime)["model"], "future-model")
+        runtime["preferred_models"] = {"executor": "expensive", "reviewer": "future-model"}
+        self.assertEqual(cost.route("executor", runtime=runtime)["model"], "expensive")
+        self.assertEqual(cost.route("reviewer", runtime=runtime)["model"], "future-model")
+        for model in ("missing", "tiny", "design-model"):
+            runtime["preferred_models"]["executor"] = model
+            self.assertEqual(
+                cost.route("executor", runtime=runtime)["RESOLUTION_STATUS"], "BLOCKED"
+            )
+
+    def test_unranked_candidates_and_priority_ties_follow_inventory(self):
+        models = [
+            {"id": name, "capabilities": ["standard"], "efforts": ["medium"]}
+            for name in ("third", "second", "first")
+        ]
+        runtime = {"models": models}
+        self.assertEqual(cost.route("executor", runtime=runtime)["model"], "third")
+        models[1]["priority"] = 3
+        self.assertEqual(cost.route("executor", runtime=runtime)["model"], "second")
+        models[2]["cost_rank"] = 1
+        self.assertEqual(cost.route("executor", runtime=runtime)["model"], "first")
+        for bad in (-1, True, "unknown"):
+            models[2]["cost_rank"] = bad
+            with self.assertRaisesRegex(ValueError, "cost_rank"):
+                cost.route("executor", runtime=runtime)
+
+    def test_luna_is_trivial_only_even_with_conflicting_capability_labels(self):
+        for model in ("gpt-6-luna", "future-Luna-v2"):
+            runtime = {
+                "models": [
+                    {
+                        "id": model,
+                        "capabilities": ["bounded", "standard", "strong", "deep"],
+                        "efforts": ["low", "medium", "high"],
+                    }
+                ]
+            }
+            for role, options in [
+                ("executor", {}),
+                ("executor", {"implementation_complexity": "COMPLEX"}),
+                ("executor", {"implementation_complexity": "MECHANICAL", "risk": "medium"}),
+                ("research", {}),
+                ("research", {"decision_complexity": "ROUTINE", "risk": "high"}),
+                ("planner", {"decision_complexity": "DEEP"}),
+                ("coordinator", {}),
+                ("reviewer", {}),
+            ]:
+                runtime["preferred_models"] = {role: model}
+                self.assertIsNone(cost.route(role, runtime=runtime, **options)["model"])
+            runtime["models"][0]["capabilities"] = ["bounded"]
+            for role, options in [
+                ("executor", {"implementation_complexity": "MECHANICAL"}),
+                ("research", {"decision_complexity": "ROUTINE"}),
+            ]:
+                runtime["preferred_models"] = {role: model}
+                result = cost.route(role, runtime=runtime, **options)
+                self.assertEqual((result["model"], result["effort"]), (model, "low"))
+
+    def test_fallbacks_preserve_cost_boundaries_and_supported_effort(self):
+        runtime = {
+            "models": [
+                {
+                    "id": "strong-only",
+                    "capabilities": ["strong"],
+                    "efforts": ["low", "medium", "high"],
                 }
-                self.assertEqual(cost.route(role, runtime=runtime)["model"], "provider/model-a")
-                runtime["models"][1]["priority"] = 1
-                self.assertEqual(cost.route(role, runtime=runtime)["model"], "local/model-b")
+            ]
+        }
+        self.assertIsNone(
+            cost.route("executor", runtime=runtime, implementation_complexity="MECHANICAL")["model"]
+        )
+        self.assertEqual(cost.route("executor", runtime=runtime)["RESOLUTION_STATUS"], "FALLBACK")
+        runtime["models"].append(
+            {"id": "general", "capabilities": ["standard"], "efforts": ["low", "medium"]}
+        )
+        self.assertEqual(
+            cost.route("executor", runtime=runtime, implementation_complexity="MECHANICAL")[
+                "model"
+            ],
+            "general",
+        )
+        runtime["models"].append(
+            {
+                "id": "premium",
+                "capabilities": ["strong", "deep"],
+                "efforts": ["low", "medium", "high"],
+            }
+        )
+        runtime["preferred_models"] = {"executor": "premium"}
+        self.assertIsNone(cost.route("executor", runtime=runtime)["model"])
+        self.assertEqual(
+            cost.route("executor", runtime=runtime, implementation_complexity="COMPLEX")["model"],
+            "premium",
+        )
 
     def test_four_independent_dimensions_and_risk(self):
         cases = [
-            ("coordinator", {}, ("strong-test", "low")),
-            ("coordinator", {"coordination_complexity": "COMPLEX"}, ("strong-test", "medium")),
-            ("planner", {"decision_complexity": "ROUTINE"}, ("strong-test", "low")),
-            ("planner", {"decision_complexity": "NORMAL"}, ("strong-test", "medium")),
-            ("planner", {"decision_complexity": "HARD"}, ("strong-test", "high")),
-            ("planner", {"decision_complexity": "DEEP"}, ("deep-test", "high")),
-            ("executor", {}, ("bounded-test", "medium")),
-            ("executor", {"risk": "high"}, ("bounded-test", "medium")),
-            ("executor", {"implementation_complexity": "MECHANICAL"}, ("bounded-test", "low")),
-            ("reviewer", {"review_complexity": "ROUTINE"}, ("strong-test", "low")),
-            ("reviewer", {}, ("strong-test", "medium")),
-            ("reviewer", {"risk": "high", "review_complexity": "ROUTINE"}, ("strong-test", "high")),
-            ("research", {}, ("bounded-test", "low")),
+            ("coordinator", {}, ("review-model", "low")),
+            ("coordinator", {"coordination_complexity": "COMPLEX"}, ("review-model", "medium")),
+            ("planner", {"decision_complexity": "ROUTINE"}, ("review-model", "low")),
+            ("planner", {"decision_complexity": "NORMAL"}, ("review-model", "medium")),
+            ("planner", {"decision_complexity": "HARD"}, ("review-model", "high")),
+            ("planner", {"decision_complexity": "DEEP"}, ("design-model", "high")),
+            ("executor", {}, ("work-model", "medium")),
+            ("executor", {"risk": "high"}, ("work-model", "medium")),
+            ("executor", {"implementation_complexity": "MECHANICAL"}, ("tiny", "low")),
+            ("reviewer", {"review_complexity": "ROUTINE"}, ("review-model", "medium")),
+            ("reviewer", {}, ("review-model", "high")),
+            (
+                "reviewer",
+                {"risk": "high", "review_complexity": "ROUTINE"},
+                ("review-model", "high"),
+            ),
+            ("research", {"decision_complexity": "ROUTINE"}, ("tiny", "low")),
+            ("research", {}, ("work-model", "medium")),
+            ("executor", {"implementation_complexity": "COMPLEX"}, ("review-model", "high")),
         ]
         for role, options, expected in cases:
             with self.subTest(role=role, options=options):
@@ -73,15 +180,15 @@ class CostPolicy(unittest.TestCase):
         for risk in cost.RISKS:
             self.assertEqual(
                 self.selected("planner", risk=risk, decision_complexity="NORMAL"),
-                ("strong-test", "medium"),
+                ("review-model", "medium"),
             )
             self.assertEqual(
                 self.selected("executor", risk=risk, decision_complexity="DEEP"),
-                ("bounded-test", "medium"),
+                ("work-model", "medium"),
             )
             self.assertEqual(
                 self.selected("coordinator", risk=risk, decision_complexity="DEEP"),
-                ("strong-test", "low"),
+                ("review-model", "low"),
             )
         result = cost.route("executor", runtime=self.runtime(), decision_complexity="DEEP")
         self.assertIsNone(result["DECISION_COMPLEXITY"])
@@ -89,7 +196,7 @@ class CostPolicy(unittest.TestCase):
 
     def test_deep_fallback_uses_only_confirmed_capabilities(self):
         result = cost.route("planner", decision_complexity="DEEP", runtime=self.runtime(deep=False))
-        self.assertEqual(result["RESOLVED_MODEL"], "strong-test")
+        self.assertEqual(result["RESOLVED_MODEL"], "review-model")
         self.assertEqual(result["RESOLUTION_STATUS"], "FALLBACK")
         other = {"models": [{"id": "other-deep", "capabilities": ["deep"], "efforts": ["high"]}]}
         self.assertEqual(
@@ -100,33 +207,69 @@ class CostPolicy(unittest.TestCase):
         self.assertEqual(unavailable["RESOLUTION_STATUS"], "BLOCKED")
         self.assertIsNone(cost.route("executor")["RESOLVED_MODEL"])
 
-    def test_executor_complexity_risk_and_retries_never_escalate(self):
-        for kwargs in (
-            {
-                "implementation_complexity": "COMPLEX",
-                "escalation_reason": "concurrency_implementation",
-            },
-            {"risk": "high", "escalation_reason": "security_risk"},
-            {"retry_stage": 3, "escalation_reason": "repeated_failure"},
-            {"retry_stage": 2, "task_class": "LOCAL_FIX"},
+    def test_request_escalation_is_consistent_across_inputs_and_payload_validation(self):
+        for complexity, reason, model in (
+            ("NORMAL", "implementation_difficulty", "review-model"),
+            ("COMPLEX", "complex_algorithm", "design-model"),
         ):
-            with self.subTest(kwargs=kwargs):
-                result = cost.route("executor", runtime=self.runtime(), **kwargs)
-                self.assertEqual(
-                    (result["RESOLVED_MODEL"], result["REASONING_EFFORT"]),
-                    ("bounded-test", "medium"),
+            runtime = self.runtime()
+            options = {"implementation_complexity": complexity}
+            requested = cost.route("executor", runtime=runtime, escalation_reason=reason, **options)
+            self.assertEqual((requested["model"], requested["effort"]), (model, "high"))
+            self.assertEqual(
+                context._spawn_selection("executor", runtime, requested, {}), requested
+            )
+            self.assertEqual(
+                cost.route("executor", runtime=runtime, **context._route_options(requested)),
+                requested,
+            )
+            runtime["executor_escalation"] = reason
+            self.assertEqual(cost.route("executor", runtime=runtime, **options)["model"], model)
+            with self.assertRaisesRegex(ValueError, "conflict"):
+                cost.route(
+                    "executor",
+                    runtime=runtime,
+                    escalation_reason="heavy_legacy_refactor",
+                    **options,
                 )
-                self.assertEqual(result["MODEL_CLASS"], "bounded")
-                self.assertEqual(result["SELECTION_REASON"], "normal_implementation")
+        self.assertEqual(
+            cost.route("executor", escalation_reason="implementation_difficulty")["MODEL_CLASS"],
+            "strong",
+        )
 
-    def test_executor_requires_bounded_capability_and_requested_effort(self):
-        for runtime in (
-            {"models": [{"id": "other", "capabilities": ["strong"], "efforts": ["medium"]}]},
-            {"models": [{"id": "bounded-test", "capabilities": ["bounded"], "efforts": ["low"]}]},
+    def test_executor_reassessment_requires_technical_reason(self):
+        runtime = self.runtime()
+        for options in (
+            {"retry_stage": 3, "escalation_reason": "repeated_failure"},
+            {"risk": "high"},
+            {"task_class": "LOCAL_FIX"},
         ):
-            result = cost.route("executor", runtime=runtime)
-            self.assertIsNone(result["RESOLVED_MODEL"])
-            self.assertEqual(result["RESOLUTION_STATUS"], "BLOCKED")
+            self.assertEqual(
+                cost.route("executor", runtime=runtime, **options)["MODEL_CLASS"], "standard"
+            )
+        runtime["executor_escalation"] = "implementation_difficulty"
+        self.assertEqual(cost.route("executor", runtime=runtime)["MODEL_CLASS"], "strong")
+        runtime["executor_escalation"] = "complex_algorithm"
+        with self.assertRaises(ValueError):
+            cost.route("executor", runtime=runtime)
+        result = cost.route("executor", implementation_complexity="COMPLEX", runtime=runtime)
+        self.assertEqual((result["model"], result["reason"]), ("design-model", "complex_algorithm"))
+        runtime["executor_escalation"] = "repeated_failure"
+        with self.assertRaises(ValueError):
+            cost.route("executor", runtime=runtime)
+
+    def test_executor_requires_sufficient_capability_and_effort(self):
+        for capabilities, efforts in (
+            (["bounded"], ["medium"]),
+            (["standard"], ["low"]),
+            (["deep", "strong"], ["medium"]),
+        ):
+            runtime = {
+                "models": [{"id": "other", "capabilities": capabilities, "efforts": efforts}]
+            }
+            self.assertEqual(
+                cost.route("executor", runtime=runtime)["RESOLUTION_STATUS"], "BLOCKED"
+            )
 
     def test_systemic_replan_targets_decision_and_keeps_compact_reason(self):
         result = cost.route("executor", task_class="SYSTEMIC_REPLAN", runtime=self.runtime())
@@ -136,38 +279,40 @@ class CostPolicy(unittest.TestCase):
         self.assertEqual(result["SELECTION_REASON"], "systemic_replan")
         with self.assertRaises(ValueError):
             cost.route("executor", escalation_reason="Here is my long private reasoning")
-        self.assertEqual(self.selected("executor"), ("bounded-test", "medium"))
+        self.assertEqual(self.selected("executor"), ("work-model", "medium"))
 
-    def test_replan_classes_preserve_planner_policy_and_executor_ceiling(self):
+    def test_replan_classes_preserve_independent_executor_choice(self):
         for task_class in ("REPLAN_REQUEST", "SYSTEMIC_REPLAN"):
             result = cost.route("executor", task_class=task_class, runtime=self.runtime())
             self.assertEqual(result["ROLE"], "planner")
             self.assertEqual(result["MODEL_CLASS"], "strong")
         # A DEEP planner decision is routed to the deep model; the next
-        # separately dispatched executor uses bounded capability at medium effort.
+        # separately dispatched executor uses standard effort.
         planner = cost.route("planner", decision_complexity="DEEP", runtime=self.runtime())
         executor = cost.route("executor", decision_complexity="DEEP", runtime=self.runtime())
-        self.assertEqual(planner["RESOLVED_MODEL"], "deep-test")
+        self.assertEqual(planner["RESOLVED_MODEL"], "design-model")
         self.assertEqual(
-            (executor["RESOLVED_MODEL"], executor["REASONING_EFFORT"]), ("bounded-test", "medium")
+            (executor["RESOLVED_MODEL"], executor["REASONING_EFFORT"]), ("work-model", "medium")
         )
 
     def test_cost_modes_do_not_mix_risk_and_implementation(self):
         self.assertEqual(cost.policy(), {"cost_mode": "economy"})
         for mode in cost.MODES:
             self.assertEqual(
-                self.selected("executor", cost_mode=mode, risk="high"), ("bounded-test", "medium")
+                self.selected("executor", cost_mode=mode, risk="high"), ("work-model", "medium")
             )
 
-    def test_reviewer_requires_strong_capability_across_modes_risks_and_retries(self):
+    def test_reviewer_requires_strong_class_across_modes_risks_and_retries(self):
         runtime = self.runtime()
-        runtime["models"][1]["id"] = "qualified-reviewer"
+        for model in runtime["models"]:
+            if model["id"] != "review-model":
+                model["priority"] = 100
         for role in ("reviewer", "reviewer-agent"):
             for mode in cost.MODES:
                 for risk in cost.RISKS:
                     for complexity, effort in (
-                        ("ROUTINE", "low"),
-                        ("NORMAL", "medium"),
+                        ("ROUTINE", "medium"),
+                        ("NORMAL", "high"),
                         ("COMPLEX", "high"),
                     ):
                         with self.subTest(role=role, mode=mode, risk=risk, complexity=complexity):
@@ -178,7 +323,7 @@ class CostPolicy(unittest.TestCase):
                                 risk=risk,
                                 review_complexity=complexity,
                             )
-                            self.assertEqual(selected["model"], "qualified-reviewer")
+                            self.assertEqual(selected["model"], "review-model")
                             self.assertEqual(
                                 selected["effort"], "high" if risk == "high" else effort
                             )
@@ -192,15 +337,18 @@ class CostPolicy(unittest.TestCase):
                                 escalation_reason="repeated_failure",
                             )
                             self.assertEqual(
-                                (retried["model"], retried["effort"]),
-                                ("qualified-reviewer", "high"),
+                                (retried["model"], retried["effort"]), ("review-model", "high")
                             )
 
-    def test_reviewer_blocks_without_strong_capability_or_requested_effort(self):
+    def test_reviewer_blocks_without_strong_capability_or_effort(self):
         for runtime in (
-            {"models": [{"id": "deep-only", "capabilities": ["deep"], "efforts": ["high"]}]},
-            {"models": [{"id": "strong-test", "capabilities": ["bounded"], "efforts": ["medium"]}]},
-            {"models": [{"id": "strong-test", "capabilities": ["strong"], "efforts": ["low"]}]},
+            {
+                "models": [
+                    model for model in self.runtime()["models"] if model["id"] != "review-model"
+                ]
+            },
+            {"models": [{"id": "review-model", "capabilities": ["bounded"], "efforts": ["high"]}]},
+            {"models": [{"id": "review-model", "capabilities": ["strong"], "efforts": ["low"]}]},
         ):
             with self.subTest(runtime=runtime):
                 selected = cost.route("reviewer", runtime=runtime)
@@ -213,7 +361,7 @@ class CostPolicy(unittest.TestCase):
         runtime["models"][-1]["capabilities"] = ["strong"]
         self.assertEqual(
             cost.route("planner", decision_complexity="DEEP", runtime=runtime)["model"],
-            "strong-test",
+            "review-model",
         )
         runtime["models"].append(
             {"id": "best-deep", "capabilities": ["deep"], "efforts": ["high"], "priority": 5}
@@ -221,14 +369,14 @@ class CostPolicy(unittest.TestCase):
         self.assertEqual(
             cost.route("planner", decision_complexity="DEEP", runtime=runtime)["model"], "best-deep"
         )
-        only_bounded = {"models": [self.runtime()["models"][0]]}
+        only_economy = {"models": [self.runtime()["models"][0]]}
         self.assertEqual(
-            cost.route("reviewer", runtime=only_bounded)["RESOLUTION_STATUS"], "BLOCKED"
+            cost.route("reviewer", runtime=only_economy)["RESOLUTION_STATUS"], "BLOCKED"
         )
-        no_medium = {
-            "models": [{"id": "strong-test", "capabilities": ["strong"], "efforts": ["low"]}]
+        no_high = {
+            "models": [{"id": "review-model", "capabilities": ["strong"], "efforts": ["medium"]}]
         }
-        self.assertIsNone(cost.route("reviewer", runtime=no_medium)["model"])
+        self.assertIsNone(cost.route("reviewer", runtime=no_high)["model"])
         for invalid in (
             {"models": "all"},
             {"models": [{"id": "unknown"}]},
@@ -245,7 +393,7 @@ class CostPolicy(unittest.TestCase):
                 "ROUTINE",
                 "ROUTINE",
                 "medium",
-                ["low", "low", "medium", "low"],
+                ["low", "low", "medium", "medium"],
             ),
             (
                 "feature",
@@ -253,7 +401,7 @@ class CostPolicy(unittest.TestCase):
                 "NORMAL",
                 "NORMAL",
                 "medium",
-                ["low", "medium", "medium", "medium"],
+                ["low", "medium", "medium", "high"],
             ),
             (
                 "payment_local",
@@ -310,10 +458,10 @@ class CostPolicy(unittest.TestCase):
                 self.assertEqual(
                     [row["model"] for row in rows],
                     [
-                        "strong-test",
-                        "deep-test" if scenario[0] == "bonus" else "strong-test",
-                        "bounded-test",
-                        "strong-test",
+                        "review-model",
+                        "design-model" if scenario[0] == "bonus" else "review-model",
+                        "work-model",
+                        "review-model",
                     ],
                 )
                 self.assertTrue(all(row["ROUTE_APPLIED"] is False for row in rows))
@@ -571,7 +719,7 @@ class CostPolicy(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["cost_mode"], "balanced")
-            self.assertEqual(json.loads(result.stdout)["effort"], "medium")
+            self.assertEqual(json.loads(result.stdout)["effort"], "high")
 
     def test_reuse_check_validates_current_tree(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -582,7 +730,7 @@ class CostPolicy(unittest.TestCase):
             run = subprocess.run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts/devcrew.py"),
+                    *fixture_cli(),
                     "run-check",
                     "--project",
                     str(project),

@@ -7,6 +7,8 @@ description: "Assess the architecture of an existing repository or subsystem usi
 
 Reply in the user’s language. If the user writes in Russian, reply in Russian unless they request another language. Honor a separately requested language for deliverables. Keep code identifiers, commands, and machine-readable fields unchanged.
 
+Apply the mandatory [Targeted Testing & Resource Policy](../devcrew-task/references/targeted-testing.md) when planning, delegating, running or reviewing checks.
+
 Apply the shared [task readiness rule](../devcrew-task/references/task-readiness.md) to bound the audit and its evidence; architecture analysis remains read-only.
 
 Apply the mandatory [loop guard](../devcrew-task/references/loop-guard.md): on `LOOP_DETECTED`, stop dependent automatic work, preserve evidence and resolve the technical blocker internally when possible. Ask the user only for a concrete owner decision, missing data/access or material work/cost authorization.
@@ -87,4 +89,4 @@ Route clear requirements to `devcrew-task`. Route substantial unresolved product
 
 ## Cost and context
 
-Follow the shared [cost policy](../../docs/cost-policy.md), [engineering policy](../devcrew-task/references/engineering-policy.md), and [agent context policy](../../docs/agent-context.md); do not duplicate them here. Default to bounded/low for a local scan and bounded/medium for a multi-module assessment. Escalate to a stronger model only for a concrete evidence-based reason under the shared policy. Prefer one focused assessment context plus deterministic repository evidence; do not fan out architecture agents without a specific independent need. Keep the scope and returned evidence compact.
+Follow the shared [cost policy](../../docs/cost-policy.md), [engineering policy](../devcrew-task/references/engineering-policy.md), and [agent context policy](../../docs/agent-context.md); do not duplicate them here. Default to economy/low for a trivial lookup and standard/medium for a multi-module assessment. Escalate to a stronger model only for a concrete evidence-based reason under the shared policy. Prefer one focused assessment context plus deterministic repository evidence; do not fan out architecture agents without a specific independent need. Keep the scope and returned evidence compact.

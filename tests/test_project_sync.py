@@ -120,9 +120,7 @@ class ProjectSyncTest(unittest.TestCase):
         project, plugin, template = self.template_update()
         role = project / ".codex/agents/executor-agent.toml"
         role.write_text(
-            ('model = "custom-model"\n' + role.read_text()).replace(
-                'model_reasoning_effort = "low"', 'model_reasoning_effort = "high"'
-            )
+            role.read_text() + '\nmodel = "custom-model"\nmodel_reasoning_effort = "high"\n'
         )
         custom = project / ".codex/agents/custom.toml"
         custom.write_text('name = "custom"\n')
@@ -166,30 +164,7 @@ class ProjectSyncTest(unittest.TestCase):
         self.assertEqual(custom.read_text(), 'name = "custom"\n')
         self.assertEqual((project / "source.py").read_text(), "baseline\n")
 
-    def test_sync_removes_an_unmodified_old_model_pin(self):
-        project = self.project(git=False)
-        td = tempfile.TemporaryDirectory()
-        self.addCleanup(td.cleanup)
-        old_plugin = pathlib.Path(td.name) / "old-plugin"
-        for relative in ("scripts", "skills/devcrew-setup/assets", ".codex-plugin"):
-            shutil.copytree(ROOT / relative, old_plugin / relative)
-        template = old_plugin / "skills/devcrew-setup/assets/agents/reviewer-agent.toml"
-        template.write_text('model = "old-model"\n' + template.read_text())
-        initialized = self.run_cli(
-            "init", "--project", project, cli=old_plugin / "scripts/devcrew.py"
-        )
-        self.assertEqual(initialized.returncode, 0, initialized.stderr)
-        role = project / ".codex/agents/reviewer-agent.toml"
-        self.assertEqual(tomllib.loads(role.read_text())["model"], "old-model")
-        synced = self.run_cli("sync", "--project", project)
-        self.assertEqual(synced.returncode, 0, synced.stdout + synced.stderr)
-        self.assertEqual(role.read_bytes(), (ROLE_ROOT / "reviewer-agent.toml").read_bytes())
-        self.assertNotIn("model", tomllib.loads(role.read_text()))
-        self.assertEqual(
-            self.state(project)["managed_roles"]["reviewer-agent"]["local_overrides"], {}
-        )
-
-    def test_sync_removes_old_model_defaults_and_preserves_unpinned_roles(self):
+    def test_sync_removes_managed_pins_and_preserves_partial_override(self):
         project = self.project(git=False)
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
@@ -198,23 +173,32 @@ class ProjectSyncTest(unittest.TestCase):
             shutil.copytree(ROOT / relative, old_plugin / relative)
         templates = old_plugin / "skills/devcrew-setup/assets/agents"
         for template in templates.glob("*.toml"):
-            if template.stem != "scout":
-                template.write_text('model = "old-model"\n' + template.read_text())
+            template.write_text(
+                'model = "old-model"\nmodel_reasoning_effort = "low"\n' + template.read_text()
+            )
         initialized = self.run_cli(
             "init", "--project", project, cli=old_plugin / "scripts/devcrew.py"
         )
         self.assertEqual(initialized.returncode, 0, initialized.stderr)
         roles = project / ".codex/agents"
-        scout_before = (roles / "scout.toml").read_bytes()
+        custom = roles / "executor-agent.toml"
+        custom.write_text(custom.read_text().replace("old-model", "owner-model"))
         synced = self.run_cli("sync", "--project", project)
         self.assertEqual(synced.returncode, 0, synced.stdout + synced.stderr)
         for template in ROLE_ROOT.glob("*.toml"):
             with self.subTest(role=template.stem):
-                self.assertEqual((roles / template.name).read_bytes(), template.read_bytes())
-        self.assertEqual(scout_before, (roles / "scout.toml").read_bytes())
+                expected = tomllib.loads(template.read_text())
+                if template.name == custom.name:
+                    expected["model"] = "owner-model"
+                self.assertEqual(tomllib.loads((roles / template.name).read_text()), expected)
         again = self.run_cli("sync", "--project", project)
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertFalse(json.loads(again.stdout)["changed"])
+        custom.write_bytes((ROLE_ROOT / custom.name).read_bytes())
+        self.assertEqual(self.run_cli("sync", "--project", project).returncode, 0)
+        self.assertEqual(
+            self.state(project)["managed_roles"]["executor-agent"]["local_overrides"], {}
+        )
 
     def test_user_can_change_override_after_sync_without_rewriting_role(self):
         project, _ = self.init_project(git=False)
@@ -340,12 +324,8 @@ class ProjectSyncTest(unittest.TestCase):
     def test_simultaneous_template_defaults_and_local_reasoning_change(self):
         project, plugin, template = self.template_update()
         role = project / ".codex/agents/executor-agent.toml"
-        role.write_text(
-            role.read_text().replace(
-                'model_reasoning_effort = "low"', 'model_reasoning_effort = "high"'
-            )
-        )
-        template.write_text('model = "another-model"\n' + template.read_text())
+        role.write_text(role.read_text() + '\nmodel_reasoning_effort = "high"\n')
+        template.write_text(template.read_text() + '\nmodel = "another-model"\n')
         result = self.run_cli("sync", "--project", project, cli=plugin / "scripts/devcrew.py")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         actual = tomllib.loads(role.read_text())
@@ -361,9 +341,7 @@ class ProjectSyncTest(unittest.TestCase):
         project, plugin, template = self.template_update()
         role = project / ".codex/agents/executor-agent.toml"
         role.write_text(
-            ('model = "custom-model"\n' + role.read_text()).replace(
-                'model_reasoning_effort = "low"', 'model_reasoning_effort = "high"'
-            )
+            role.read_text() + '\nmodel = "custom-model"\nmodel_reasoning_effort = "high"\n'
         )
         cli = plugin / "scripts/devcrew.py"
         first = self.run_cli("sync", "--project", project, cli=cli)
